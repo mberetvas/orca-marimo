@@ -14,6 +14,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false # no lockfile to key a cache on
       - run: uv run --no-project --python 3.12 python -m unittest discover -s python/tests
 
   plugin:
@@ -33,8 +35,8 @@ jobs:
         run: |
           deb="$RUNNER_TEMP/orca.deb"
           curl -fsSL -o "$deb" "https://github.com/stablyai/orca/releases/download/v${ORCA_VERSION}/orca-ide_${ORCA_VERSION}_amd64.deb"
-          echo "$ORCA_DEB_SHA512" > "$RUNNER_TEMP/want"
-          openssl dgst -sha512 -binary "$deb" | base64 -w0 | diff - "$RUNNER_TEMP/want"
+          got="$(openssl dgst -sha512 -binary "$deb" | base64 -w0)"
+          [ "$got" = "$ORCA_DEB_SHA512" ] || { echo "sha512 mismatch: $got"; exit 1; }
           mkdir -p "$RUNNER_TEMP/orca"
           dpkg-deb --fsys-tarfile "$deb" | tar -x -C "$RUNNER_TEMP/orca" \
             ./opt/Orca/resources/app.asar.unpacked ./opt/Orca/resources/node_modules ./opt/Orca/resources/plugins
