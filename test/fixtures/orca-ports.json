@@ -1,0 +1,32 @@
+{
+  "id": "00000000-0000-4000-8000-000000000002",
+  "ok": true,
+  "result": {
+    "platform": "darwin",
+    "scannedAt": 1796226868395,
+    "ports": [
+      {
+        "id": "127.0.0.1:2799:71403",
+        "bindHost": "127.0.0.1",
+        "connectHost": "127.0.0.1",
+        "port": 2799,
+        "pid": 71403,
+        "processName": "python3.14",
+        "protocol": "http",
+        "kind": "workspace",
+        "owner": {
+          "worktreeId": "00000000-0000-4000-8000-000000000001::/Users/me/projects/demo",
+          "repoId": "00000000-0000-4000-8000-000000000001",
+          "displayName": "main",
+          "path": "/Users/me/projects/demo",
+          "confidence": "cwd"
+        },
+        "advertisedUrl": "http://localhost:2799"
+      }
+    ],
+    "executionHostId": "local"
+  },
+  "_meta": {
+    "runtimeId": "00000000-0000-4000-8000-000000000003"
+  }
+}

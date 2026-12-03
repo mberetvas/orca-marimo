@@ -1,0 +1,7 @@
+
+        Edit nb.py in your browser 📝
+
+        ➜  URL: http://localhost:2799?access_token=spiketoken123
+
+        🧪 Experimental features (use with caution): external_agents
+        🌐 MCP servers: marimo

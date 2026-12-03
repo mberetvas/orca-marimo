@@ -1,0 +1,9 @@
+    1 /sbin/launchd
+  348 /usr/libexec/logd
+  378 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds
+  397 /usr/sbin/securityd -i
+81450 /tmp/nb/env/bin/python3 /tmp/nb/env/bin/marimo edit --headless --no-sandbox --skip-update-check --port 2797 --no-token /tmp/nb/t8/a.py
+81451 /tmp/nb/env/bin/python3 /tmp/nb/env/bin/marimo edit --headless --no-sandbox --skip-update-check --port 2798 --no-token /tmp/nb/t8/b.py
+81571 /tmp/nb/env/bin/python3 -c from multiprocessing.resource_tracker import main;main(6)
+12345 /bin/zsh -c uv run marimo edit x.py
+12346 grep marimo edit

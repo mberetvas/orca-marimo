@@ -1,0 +1,57 @@
+{
+  "manifestVersion": 2,
+  "id": "marimo-notebooks",
+  "name": "Marimo",
+  "version": "0.1.0",
+  "description": "Find marimo notebooks, open them in an Orca browser tab, and manage the uv environments they run in.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "marimo",
+        "title": "Marimo",
+        "icon": "book",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "marimo-badge",
+        "title": "Marimo",
+        "extensions": [".py"],
+        "entry": "editor/badge.html",
+        "priority": "option",
+        "frame": "isolated"
+      }
+    ],
+    "settings": [
+      {
+        "key": "libraryPath",
+        "title": "Notebook library folder",
+        "description": "Where the plugin keeps notebooks it creates or copies. Not a project.",
+        "type": "string",
+        "default": "~/Orca Marimo/notebooks"
+      },
+      {
+        "key": "envRoot",
+        "title": "Environment folder",
+        "description": "Where the plugin creates its uv environments.",
+        "type": "string",
+        "default": "~/.orca-marimo/envs"
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" },
+    { "kind": "storage:own" },
+    { "kind": "settings:own" }
+  ]
+}

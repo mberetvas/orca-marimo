@@ -1,0 +1,219 @@
+import {
+  atom,
+  Badge,
+  Box,
+  Button,
+  Callout,
+  IconButton,
+  Input,
+  Link,
+  plugin,
+  read,
+  Row,
+  set,
+  Skeleton,
+  Stack,
+  Text
+} from 'orca'
+import type { MissingPackage } from '../protocol'
+import { isEnvLocked } from './environment'
+import { activeTab, selectedNotebook } from './nav'
+import { baseName } from './paths'
+import { showPlan } from './plan'
+import { createQuery, errorMessage } from './query'
+
+interface MissingData {
+  envId: string | null
+  mode: 'sandbox' | 'env'
+  missing: MissingPackage[]
+}
+
+const EMPTY_MISSING: MissingData = { envId: null, mode: 'env', missing: [] }
+
+const missingQuery = createQuery<MissingData>('packages.loaded', EMPTY_MISSING)
+/** What the user typed in each row's package box, by module; a module not listed shows its guess. */
+const edits = atom<Record<string, string>>('packages.edits', {}, { persist: 'memory' })
+/** The last Install click's error (a plan that was refused). */
+const actionError = atom<string | null>('packages.actionError', null, { persist: 'memory' })
+
+/** The notebook the current missing-packages result belongs to, or null. */
+export const missingNotebook = (): string | null => missingQuery.read().key
+
+/** The env resolved for the scanned notebook, or null. */
+export const missingEnvId = (): string | null => missingQuery.read().data.envId
+
+/** Scans the picked notebook's imports. Importing them can be slow, hence the long timeout. */
+export async function loadMissing(): Promise<void> {
+  const notebook = read(selectedNotebook)
+  const before = missingQuery.read()
+  // Edited guesses survive a rescan and a tab switch; they go with a different notebook or env.
+  if (before.key !== notebook) set(edits, {})
+  set(actionError, null)
+  if (notebook === null) {
+    missingQuery.reset()
+    return
+  }
+  const res = await missingQuery.run(
+    async () => {
+      const r = await plugin.request('packages.missing', { notebook }, { timeoutMs: 90000 })
+      return { envId: r.envId, mode: r.mode, missing: r.missing }
+    },
+    { key: notebook }
+  )
+  if (res.ok && before.key === notebook && before.data.envId !== res.data.envId) {
+    set(edits, {})
+  }
+}
+
+const typed = (m: MissingPackage) => read(edits)[m.module] ?? m.guess
+
+/** The PyPI page of the name in the box, so the link checks what would be installed. Extras and version specifiers are not part of the page's name. */
+const pypiOf = (m: MissingPackage) => {
+  const name = /^[A-Za-z0-9._-]+/.exec(typed(m).trim())?.[0]
+  return name === undefined ? m.pypi : `https://pypi.org/project/${encodeURIComponent(name)}/`
+}
+
+async function install(m: MissingPackage): Promise<void> {
+  const state = missingQuery.read()
+  if (state.key === null || state.data.envId === null) return
+  set(actionError, null)
+  const packages = [typed(m)]
+  try {
+    const plan =
+      state.data.mode === 'sandbox'
+        ? await plugin.request('packages.planInlineDep', { notebook: state.key, packages })
+        : await plugin.request('packages.planInstall', { envId: state.data.envId, packages })
+    showPlan(plan)
+  } catch (e) {
+    set(actionError, errorMessage(e))
+  }
+}
+
+const where = (m: MissingPackage) => {
+  const lines = m.locations.map((l) => l.line)
+  return `${lines.length > 1 ? 'lines' : 'line'} ${lines.join(', ')}`
+}
+
+function MissingRow(props: { m: MissingPackage; locked: boolean }) {
+  const { m, locked } = props
+  const id = m.module
+  return (
+    <Box border padding="sm" radius="sm" gap="xs" key={id}>
+      <Row gap="sm" align="center" justify="between" wrap>
+        <Row gap="xs" align="center" wrap>
+          <Text weight="medium">{m.module}</Text>
+          <Badge key={`state-${id}`} tone={m.optional ? 'neutral' : 'danger'}>
+            {m.optional ? 'optional?' : 'missing'}
+          </Badge>
+        </Row>
+        <Text muted size="xs" key={`where-${id}`}>
+          {where(m)}
+        </Text>
+      </Row>
+      <Row gap="sm" align="center">
+        <Box grow>
+          <Input
+            label={`Package for ${m.module}`}
+            labelHidden
+            value={typed(m)}
+            onChange={(value) => set(edits, { ...read(edits), [m.module]: value })}
+          />
+        </Box>
+        <Button
+          key={`install-${id}`}
+          tone="accent"
+          size="sm"
+          disabled={locked || typed(m).trim() === ''}
+          onPress={() => void install(m)}
+        >
+          Install
+        </Button>
+      </Row>
+      <Row gap="sm" align="center" justify="between" wrap>
+        {m.hint !== undefined ? (
+          <Text muted size="xs" key={`hint-${id}`}>
+            {m.hint}
+          </Text>
+        ) : (
+          <Text muted size="xs">
+            PyPI package name
+          </Text>
+        )}
+        <Link key={`pypi-${id}`} href={pypiOf(m)}>
+          PyPI
+        </Link>
+      </Row>
+    </Box>
+  )
+}
+
+export function MissingSection(props: { onRescan: () => void }) {
+  const state = missingQuery.read()
+  const { envId, mode, missing } = state.data
+  const notebook = read(selectedNotebook)
+  const error = read(actionError)
+  // A sandbox installs into the notebook's own script, so no env lock applies to it.
+  const locked = mode === 'env' && envId !== null && isEnvLocked(envId)
+  if (notebook === null) {
+    return (
+      <Box border background="card" padding="sm" radius="md" gap="xs">
+        <Text weight="semibold" size="sm">
+          Missing
+        </Text>
+        <Text muted size="xs">
+          Select a notebook in the Notebooks tab to see its missing packages.
+        </Text>
+      </Box>
+    )
+  }
+  return (
+    <Box border background="card" padding="sm" radius="md" gap="sm">
+      <Row gap="sm" align="center" justify="between">
+        <Row gap="xs" align="center">
+          <Text weight="semibold" size="sm">
+            Missing
+          </Text>
+          <Text muted size="xs" truncate>
+            {baseName(notebook)}
+          </Text>
+        </Row>
+        <IconButton
+          icon="refresh"
+          label="Rescan"
+          tooltip="Rescan"
+          variant="ghost"
+          size="sm"
+          disabled={state.loading}
+          onPress={props.onRescan}
+        />
+      </Row>
+      {state.error !== null ? <Callout tone="danger">{state.error}</Callout> : null}
+      {error !== null ? <Callout tone="danger">{error}</Callout> : null}
+      {state.loading && missing.length === 0 && state.error === null ? (
+        <Skeleton shape="text" lines={3} label="Scanning imports" />
+      ) : null}
+      {locked ? (
+        <Stack gap="xs">
+          <Row gap="sm" align="center">
+            <Badge tone="warning">locked</Badge>
+            <Text size="xs">This env is read-only.</Text>
+          </Row>
+          <Link onPress={() => set(activeTab, 'environment')}>Allow changes in the Envs tab</Link>
+        </Stack>
+      ) : null}
+      {mode === 'sandbox' && missing.length > 0 ? (
+        <Text muted size="xs">
+          This notebook has inline dependencies: Install adds the package to the notebook file.
+        </Text>
+      ) : null}
+      {missing.map((m) => (
+        <MissingRow key={m.module} m={m} locked={locked} />
+      ))}
+      {!state.loading && state.error === null && state.key === notebook && missing.length === 0 ? (
+        <Text muted size="xs">
+          Nothing is missing: every import resolves in this env.
+        </Text>
+      ) : null}
+    </Box>
+  )
+}

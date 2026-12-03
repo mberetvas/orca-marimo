@@ -1,0 +1,324 @@
+// Env store: single owner of env records, project-env choices, env access guards,
+// removal/forget safety checks, and the undo snapshot lifecycle (storage + snapshot files).
+// The default env is virtual: it is always listed, even before it exists on disk, and is
+// only stored once its create plan has run.
+import type { JsonValue } from 'orca/worker'
+import { canModify } from '../core/envs'
+import { pluginError } from '../core/errors'
+import { defaultPaths, expandHome } from '../core/paths'
+import type { CommandPlan, EnvRecord } from '../protocol'
+import type { Deps } from './deps'
+import { isEnvInUse } from './runtime-manager'
+import { freezeEnv } from './uv-env'
+
+const KEY = 'envs'
+const PROJECT_KEY = 'projectEnvs'
+const snapshotKey = (envId: string) => `snapshot:${envId}`
+
+/** The env as it was before its last upgrade: the `uv pip freeze` text and when it was taken. */
+export interface Snapshot {
+  at: number
+  freeze: string
+}
+
+/** The virtual default env record used before its create plan has run. */
+export function defaultEnvRecord(root: string): EnvRecord {
+  return {
+    id: 'default',
+    name: 'default',
+    path: `${root}/default`,
+    kind: 'plugin',
+    allowChanges: false
+  }
+}
+
+/** Where the plugin creates envs: the `envRoot` setting, else `~/.orca-marimo/envs`. Must be absolute. */
+export async function envRoot(deps: Deps): Promise<string> {
+  const setting = await deps.orca.settings.get('envRoot')
+  if (typeof setting !== 'string' || setting.trim() === '') return defaultPaths(deps.home).envRoot
+  const root = expandHome(setting.trim(), deps.home).replace(/\/+$/, '')
+  // The path reaches uv and shell commands: never a relative path or one read as a flag.
+  if (!root.startsWith('/')) {
+    throw pluginError('invalid_path', `The environment folder must be an absolute path (it is "${setting.trim()}"). Fix the setting.`)
+  }
+  return root
+}
+
+export async function storedEnvs(deps: Deps): Promise<EnvRecord[]> {
+  const value = await deps.orca.storage.get(KEY)
+  return Array.isArray(value) ? (value as unknown as EnvRecord[]) : []
+}
+
+/** Adds the record, or replaces the stored one with the same id (keeping its place). */
+export async function upsertEnv(deps: Deps, record: EnvRecord): Promise<void> {
+  const all = await storedEnvs(deps)
+  const at = all.findIndex((e) => e.id === record.id)
+  if (at === -1) all.push(record)
+  else all[at] = record
+  await deps.orca.storage.set(KEY, all as unknown as JsonValue)
+}
+
+/** Every env, the default first (the virtual one until its create plan has run, else the stored one). */
+export async function listEnvs(deps: Deps): Promise<EnvRecord[]> {
+  const stored = await storedEnvs(deps)
+  if (stored.some((e) => e.id === 'default')) {
+    return [...stored.filter((e) => e.id === 'default'), ...stored.filter((e) => e.id !== 'default')]
+  }
+  const root = await envRoot(deps)
+  return [defaultEnvRecord(root), ...stored]
+}
+
+export async function findEnv(deps: Deps, id: string): Promise<EnvRecord | null> {
+  return (await listEnvs(deps)).find((e) => e.id === id) ?? null
+}
+
+// --- Env access guards ---
+
+/** The env record (stored or virtual default), or `env_missing`. */
+export async function knownEnv(deps: Deps, envId: string): Promise<EnvRecord> {
+  const env = await findEnv(deps, envId)
+  if (!env) throw pluginError('env_missing', `Env "${envId}" does not exist`)
+  return env
+}
+
+/** An env `uv pip` can read: it exists in the records and its Python is on disk. */
+export async function readableEnv(deps: Deps, envId: string): Promise<EnvRecord> {
+  const env = await knownEnv(deps, envId)
+  if (!(await deps.fs.exists(`${env.path}/bin/python`))) {
+    throw pluginError('env_missing', `Env "${env.name}" has no Python yet. Create it in the Envs tab.`)
+  }
+  return env
+}
+
+/** An env a plan may change: it exists in the records and is not locked. */
+export async function modifiableEnv(deps: Deps, envId: string): Promise<EnvRecord> {
+  const env = await knownEnv(deps, envId)
+  if (!canModify(env)) {
+    throw pluginError('env_locked', `Env "${env.name}" is locked: switch on Allow changes first`)
+  }
+  return env
+}
+
+/**
+ * Looks up a stored record by id before creating/replacing it; refuses with `env_locked` if a locked
+ * record already holds that id. Returns the stored record when one exists, else null.
+ */
+export async function assertUnlockedStoredEnv(deps: Deps, envId: string): Promise<EnvRecord | null> {
+  const existing = (await storedEnvs(deps)).find((e) => e.id === envId) ?? null
+  if (existing && !canModify(existing)) {
+    throw pluginError('env_locked', `Env "${existing.name}" is locked: switch on Allow changes first`)
+  }
+  return existing
+}
+
+export async function projectEnvId(deps: Deps, projectId: string | null | undefined): Promise<string | null> {
+  if (!projectId) return null
+  const map = await deps.orca.storage.get(PROJECT_KEY)
+  const id = map && typeof map === 'object' && !Array.isArray(map) ? map[projectId] : null
+  return typeof id === 'string' ? id : null
+}
+
+/** Sets the project's env; `null` clears it. */
+export async function setProjectEnv(deps: Deps, projectId: string, envId: string | null): Promise<void> {
+  const raw = await deps.orca.storage.get(PROJECT_KEY)
+  const map: Record<string, JsonValue> =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
+  if (envId === null) delete map[projectId]
+  else map[projectId] = envId
+  await deps.orca.storage.set(PROJECT_KEY, map)
+}
+
+// --- Undo snapshot lifecycle ---
+
+const undoFileName = (envId: string, at: number) => `${envId}-${at}.txt`
+const isUndoFileFor = (envId: string, name: string) =>
+  name.startsWith(`${envId}-`) && /^\d+\.txt$/.test(name.slice(envId.length + 1))
+
+export async function loadSnapshot(deps: Deps, envId: string): Promise<Snapshot | null> {
+  const v = await deps.orca.storage.get(snapshotKey(envId))
+  if (v && typeof v === 'object' && !Array.isArray(v) && typeof v.at === 'number' && typeof v.freeze === 'string') {
+    return { at: v.at, freeze: v.freeze }
+  }
+  return null
+}
+
+/**
+ * `uv pip freeze` of the env: the "Undo last update" point. Every upgrade takes it first and refuses
+ * to run when it fails (an undo must never be missing without a word); it is stored only after the
+ * terminal opened, so a failed terminal does not cost the previous undo point.
+ */
+export async function captureSnapshot(deps: Deps, envId: string | undefined): Promise<{ envId: string; snapshot: Snapshot }> {
+  const env = envId === undefined ? null : await findEnv(deps, envId)
+  if (!env) throw pluginError('env_missing', 'This update has no env to take an undo snapshot of.')
+  let freeze: string
+  try {
+    freeze = await freezeEnv(deps, env.path)
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === 'pip_failed') {
+      throw pluginError('pip_failed', `Nothing was run: the undo snapshot failed. ${(e as Error).message}`)
+    }
+    throw e
+  }
+  return { envId: env.id, snapshot: { at: deps.now(), freeze } }
+}
+
+export async function saveSnapshot(deps: Deps, envId: string, snapshot: Snapshot): Promise<void> {
+  await deps.orca.storage.set(snapshotKey(envId), snapshot as unknown as JsonValue)
+}
+
+/** Materializes an env's stored undo snapshot to a `0o600` requirements file under `snapshotDir`. */
+export async function writeUndoFile(deps: Deps, env: EnvRecord): Promise<{ file: string; snapshot: Snapshot }> {
+  const snapshot = await loadSnapshot(deps, env.id)
+  if (snapshot === null) throw pluginError('no_snapshot', `There is no update to undo in ${env.name}.`)
+  const dir = defaultPaths(deps.home).snapshotDir
+  const file = `${dir}/${undoFileName(env.id, snapshot.at)}`
+  await deps.fs.mkdirp(dir, 0o700)
+  await deps.fs.writeText(file, snapshot.freeze, 0o600)
+  return { file, snapshot }
+}
+
+/** Best effort: an undo file that cannot be listed or removed is only clutter, so it never blocks forgetting. */
+async function deleteUndoFiles(deps: Deps, envId: string): Promise<void> {
+  const dir = defaultPaths(deps.home).snapshotDir
+  try {
+    for (const entry of await deps.fs.listDir(dir)) {
+      if (!entry.dir && isUndoFileFor(envId, entry.name)) await deps.fs.remove(`${dir}/${entry.name}`)
+    }
+  } catch {
+    // no snapshot folder, or one that cannot be read
+  }
+}
+
+/**
+ * Everything the plugin keeps about an env: its record, every project's choice of it, its undo snapshot and
+ * the undo files written from it (`<snapshotDir>/<envId>-<digits>.txt`: only that exact name, so another env
+ * whose id starts the same way keeps its files). Never touches the env's folder. Without a stored record the
+ * default env is listed as the virtual one again.
+ */
+export async function forgetEnvState(deps: Deps, envId: string): Promise<void> {
+  await deps.orca.storage.set(KEY, (await storedEnvs(deps)).filter((e) => e.id !== envId) as unknown as JsonValue)
+  const raw = await deps.orca.storage.get(PROJECT_KEY)
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const map: Record<string, JsonValue> = {}
+    for (const [project, id] of Object.entries(raw)) if (id !== envId) map[project] = id
+    await deps.orca.storage.set(PROJECT_KEY, map)
+  }
+  await deps.orca.storage.delete(snapshotKey(envId))
+  await deleteUndoFiles(deps, envId)
+}
+
+// --- Removal and forget checks ---
+
+/** The stored record of an env; the virtual default env (never created) has none. */
+async function requireStoredEnv(deps: Deps, envId: string): Promise<EnvRecord> {
+  const env = (await storedEnvs(deps)).find((e) => e.id === envId)
+  if (!env) throw pluginError('env_missing', `Env "${envId}" does not exist, so there is nothing to remove`)
+  return env
+}
+
+async function assertNotInUse(deps: Deps, env: EnvRecord): Promise<void> {
+  if (await isEnvInUse(deps, env)) {
+    throw pluginError('env_in_use', `Env "${env.name}" is used by a running marimo. Stop it in the Running tab first.`)
+  }
+}
+
+/**
+ * The folder `rm -rf` may delete: its own last component is not a symlink (so "Deletes <path>" is literally
+ * true), it resolves (every parent symlink followed) strictly inside the resolved env folder setting, never the
+ * setting's folder itself, and holds a venv (`pyvenv.cfg` or `bin/python`). Rejects with `invalid_path`.
+ */
+async function assertSafeFolder(deps: Deps, path: string): Promise<void> {
+  const root = await envRoot(deps)
+  const refuse = (why: string) => pluginError('invalid_path', `Nothing was removed: ${path} ${why}`)
+  const outside = `is not inside the environment folder ${root}`
+  if (!path.startsWith(`${root}/`)) throw refuse(outside)
+  // A trailing slash would make lstat follow a link, hiding it.
+  if (path.endsWith('/')) throw refuse('ends with a slash')
+  if (await deps.fs.isSymlink(path)) throw refuse('is a symlink (only a plain folder can be removed)')
+  let realRoot: string
+  let real: string
+  try {
+    realRoot = await deps.fs.realpath(root)
+  } catch {
+    throw refuse(outside)
+  }
+  try {
+    real = await deps.fs.realpath(path)
+  } catch {
+    throw refuse('does not exist')
+  }
+  if (real === realRoot || !real.startsWith(`${realRoot}/`)) throw refuse(`${outside} (it resolves to ${real})`)
+  const venv = (await deps.fs.exists(`${real}/pyvenv.cfg`)) || (await deps.fs.exists(`${real}/bin/python`))
+  if (!venv) throw refuse('is not a Python environment (no pyvenv.cfg or bin/python)')
+}
+
+/** Whether the env's folder passes the Remove location and venv-marker checks (not whether a server uses it). */
+export async function folderRemovable(deps: Deps, env: EnvRecord): Promise<boolean> {
+  if (env.kind !== 'plugin') return false
+  try {
+    await assertSafeFolder(deps, env.path)
+    return true
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === 'invalid_path') return false
+    throw e
+  }
+}
+
+/**
+ * A plugin env whose folder may be deleted, checked when the plan is made and again (with `plannedPath`, the
+ * path the plan names) when it runs.
+ */
+export async function assertRemovable(deps: Deps, envId: string, plannedPath?: string): Promise<EnvRecord> {
+  const env = await requireStoredEnv(deps, envId)
+  if (env.kind !== 'plugin') {
+    throw pluginError('not_owned', `Env "${env.name}" was not created by the plugin: Forget it instead (its folder stays).`)
+  }
+  if (plannedPath !== undefined && env.path !== plannedPath) {
+    throw pluginError('invalid_path', `Nothing was removed: env "${env.name}" now points at ${env.path}, not ${plannedPath}. Plan again.`)
+  }
+  await assertSafeFolder(deps, env.path)
+  await assertNotInUse(deps, env)
+  return env
+}
+
+/**
+ * An env that may be forgotten (record only, its folder is never touched): one the plugin did not create, or a
+ * plugin env whose folder cannot be removed (missing, outside the env folder, a symlink, not a venv), so it is
+ * never a dead row. A plugin env that passes the Remove checks is refused: Remove it instead.
+ */
+export async function assertForgettable(deps: Deps, envId: string): Promise<EnvRecord> {
+  const env = await requireStoredEnv(deps, envId)
+  if (env.kind === 'plugin' && (await folderRemovable(deps, env))) {
+    throw pluginError('not_owned', `Env "${env.name}" was created by the plugin and its folder can be removed: Remove it instead.`)
+  }
+  await assertNotInUse(deps, env)
+  return env
+}
+
+// --- Plan execution lifecycle hook ---
+
+/**
+ * Re-validates env invariants before a confirmed plan opens its terminal (removal safety, lock, and
+ * upgrade undo snapshot), and returns `commit()` to apply the matching state changes once the terminal
+ * has opened (store snapshot, upsert created record, or forget removed env state).
+ */
+export async function prepareEnvForPlan(deps: Deps, plan: CommandPlan): Promise<{ commit: () => Promise<void> }> {
+  let removing: string | null = null
+  if (plan.kind === 'remove-env') {
+    if (!plan.envId || !plan.record) throw pluginError('plan_unknown', 'This remove plan is incomplete. Make it again.')
+    await assertRemovable(deps, plan.envId, plan.record.path)
+    removing = plan.envId
+  }
+  if (plan.envId !== undefined) await modifiableEnv(deps, plan.envId)
+  if (plan.kind === 'env-create' && plan.record) await assertUnlockedStoredEnv(deps, plan.record.id)
+  const taken = plan.kind === 'upgrade' ? await captureSnapshot(deps, plan.envId) : null
+
+  return {
+    commit: async () => {
+      if (taken) await saveSnapshot(deps, taken.envId, taken.snapshot)
+      // No completion hook exists, so the env is recorded as the terminal starts.
+      if (plan.kind === 'env-create' && plan.record) await upsertEnv(deps, plan.record)
+      if (removing !== null) await forgetEnvState(deps, removing)
+    }
+  }
+}

@@ -1,0 +1,9 @@
+        Edit nb.py in your browser 📝
+
+        ➜  URL: http://localhost:2799?access_token=spiketoken123
+
+        💡 Tip: Coming from Jupyter?
+                Guide: https://docs.marimo.io/guides/coming_from/jupyter/
+
+        🧪 Experimental features (use with caution): external_agents
+        🌐 MCP servers: marimo

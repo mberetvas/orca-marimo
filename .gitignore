@@ -1,0 +1,11 @@
+.orca/
+node_modules/
+__pycache__/
+.pytest_cache/
+.superpowers/
+__marimo__/
+.claude/
+.agents/
+.gemini/
+goals/
+.DS_Store

@@ -1,0 +1,167 @@
+import {
+  atom,
+  Box,
+  Button,
+  Callout,
+  EmptyState,
+  IconButton,
+  on,
+  plugin,
+  read,
+  Row,
+  set,
+  Spinner,
+  Stack,
+  Table,
+  Text,
+  type Disposable,
+  type TableRow
+} from 'orca'
+import type { RuntimeRow } from '../protocol'
+import { LONG_REQUEST_MS } from '../protocol'
+import { OpenInSelect } from './open-in'
+import { baseName } from './paths'
+import { createQuery, errorMessage } from './query'
+
+/** The last Open or Stop: `busy` is set while its request runs. */
+interface Action {
+  busy: 'open' | 'stop' | null
+  error: string | null
+}
+
+export const FOREIGN_TEXT = 'running, cannot open (no token)'
+
+const COLUMNS = [
+  { key: 'notebook', label: 'Notebook' },
+  { key: 'port', label: 'Port', width: 'xs' as const },
+  { key: 'state', label: 'State', width: 'md' as const }
+]
+
+const runningQuery = createQuery<RuntimeRow[]>('running.loaded', [], { initialLoading: true })
+/** The picked row's port. */
+const selected = atom<number | null>('running.selected', null, { persist: 'memory' })
+const action = atom<Action>('running.action', { busy: null, error: null }, { persist: 'memory' })
+
+export function runtimeRowOf(r: RuntimeRow): TableRow {
+  return {
+    key: String(r.port),
+    cells: {
+      notebook: r.notebook !== null ? baseName(r.notebook) : 'unknown notebook',
+      port: r.port,
+      // A table cell is a primitive, so the foreign row's explanation is its state text.
+      state: r.owned ? r.state : FOREIGN_TEXT
+    }
+  }
+}
+
+export async function loadRunning(): Promise<void> {
+  await runningQuery.run(async () => (await plugin.request('runtimes.list', {})).rows)
+}
+
+/** Loads the list now and again whenever the focused workspace changes. */
+export function watchRunning(): Disposable {
+  void loadRunning()
+  return on('workspace.changed', () => void loadRunning())
+}
+
+async function act(kind: 'open' | 'stop', row: RuntimeRow): Promise<void> {
+  if (read(action).busy !== null) return
+  set(action, { busy: kind, error: null })
+  try {
+    // A reopen can wait on `orca tab create` (up to 60 s); stop is quick and keeps the default.
+    if (kind === 'open') await plugin.request('runtime.reopen', { port: row.port }, { timeoutMs: LONG_REQUEST_MS })
+    else await plugin.request('runtime.stop', { port: row.port })
+    set(action, { busy: null, error: null })
+    if (kind === 'stop') {
+      set(selected, null)
+      await loadRunning()
+    }
+  } catch (e) {
+    set(action, { busy: null, error: errorMessage(e) })
+  }
+}
+
+export function RunningTab() {
+  const state = runningQuery.read()
+  const rows = state.data
+  const pick = read(selected)
+  const picked = rows.find((r) => r.port === pick) ?? null
+  const { busy, error } = read(action)
+  return (
+    <Stack gap="sm">
+      <Row gap="sm" align="center" justify="between">
+        <Text muted size="xs">
+          marimo servers running on this computer
+        </Text>
+        <IconButton
+          icon="refresh"
+          label="Refresh"
+          tooltip="Refresh"
+          variant="ghost"
+          size="sm"
+          disabled={state.loading}
+          onPress={() => void loadRunning()}
+        />
+      </Row>
+      {state.error !== null ? <Callout tone="danger">{state.error}</Callout> : null}
+      <Box border background="card" padding="sm" radius="md" gap="xs">
+        <Text muted={picked === null} weight={picked !== null ? 'medium' : 'regular'} size="xs" truncate>
+          {picked
+            ? picked.owned
+              ? `Port ${picked.port}`
+              : FOREIGN_TEXT
+            : 'Select a server, or double-click a row to open it'}
+        </Text>
+        <Row gap="sm" align="center" justify="between" wrap>
+          <Row gap="xs" align="center">
+            <Button
+              variant="solid"
+              tone="accent"
+              size="sm"
+              icon="open-external"
+              disabled={picked === null || !picked.owned || busy !== null}
+              onPress={() => (picked ? void act('open', picked) : undefined)}
+            >
+              Open
+            </Button>
+            <Button
+              variant="outline"
+              tone="danger"
+              size="sm"
+              icon="stop"
+              disabled={picked === null || !picked.owned || busy !== null}
+              onPress={() => (picked ? void act('stop', picked) : undefined)}
+            >
+              Stop
+            </Button>
+          </Row>
+          <OpenInSelect labelHidden />
+        </Row>
+      </Box>
+      {busy !== null ? <Spinner label={busy === 'open' ? 'Opening the notebook' : 'Stopping marimo'} /> : null}
+      {error !== null ? <Callout tone="danger">{error}</Callout> : null}
+      {rows.length === 0 && !state.loading && state.error === null ? (
+        <EmptyState
+          icon="activity"
+          title="No marimo servers running"
+          description="Open a notebook from the Notebooks tab to start a server."
+        />
+      ) : (
+        <Table
+          label="Running marimo servers"
+          columns={COLUMNS}
+          rows={rows.map(runtimeRowOf)}
+          loading={state.loading}
+          emptyText="No marimo servers running"
+          selectionMode="single"
+          selected={picked ? [String(picked.port)] : []}
+          onSelectionChange={({ keys }) => set(selected, keys.length > 0 ? Number(keys[0]) : null)}
+          onRowAction={({ key }) => {
+            const row = rows.find((r) => r.port === Number(key))
+            if (row?.owned) void act('open', row)
+          }}
+        />
+      )}
+    </Stack>
+  )
+}

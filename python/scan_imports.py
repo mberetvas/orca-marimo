@@ -1,0 +1,168 @@
+"""Find the third-party imports of marimo notebooks that the running Python cannot import.
+
+Usage: <env>/bin/python -I scan_imports.py <notebook>...
+
+A missing module under another missing module (`dlt.sources` under `dlt`) folds into it, since
+one install covers both. Namespace packages (`google.cloud`, `azure.mgmt`, ...) are the exception:
+no one install covers a namespace, so `from google.cloud import bigquery` is reported as
+`google.cloud.bigquery`, and a namespace is never a fold target. Prints one JSON object on stdout:
+  {"python": "3.12.1",
+   "missing": [{"module": "dlt", "top": "dlt",
+                "locations": [{"file": "/abs/nb.py", "line": 10}], "optional": false}]}
+
+Standard library only, and no syntax newer than Python 3.8, so the version check below can run
+under an old interpreter. Exits non-zero with a message on the last line of stderr when it cannot
+scan (old Python, unreadable file, syntax error).
+"""
+import ast
+import json
+import os
+import sys
+
+MIN_PYTHON = (3, 10)  # sys.stdlib_module_names exists from 3.10
+OPTIONAL_ERRORS = ("ImportError", "ModuleNotFoundError")
+# Namespace packages: many unrelated distributions share them, so the imported name is the module.
+NAMESPACES = frozenset(("google", "google.cloud", "azure", "azure.mgmt"))
+
+
+def fail(message):
+    sys.stderr.write(message + "\n")
+    sys.exit(1)
+
+
+def catches_import_error(handler):
+    """A bare `except`, or one naming ImportError or ModuleNotFoundError (alone or in a tuple)."""
+    if handler.type is None:
+        return True
+    names = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    return any(isinstance(n, ast.Name) and n.id in OPTIONAL_ERRORS for n in names)
+
+
+def collect(tree):
+    """Yield (module, line, guarded) for every absolute import in the tree.
+
+    `guarded` is true when the import sits in the body of a `try` with a handler that catches an
+    import error. A handler, `else` or `finally` block is not guarded.
+    """
+    try_types = tuple(t for t in (getattr(ast, "Try", None), getattr(ast, "TryStar", None)) if t)
+    stack = [(tree, False)]
+    while stack:
+        node, guarded = stack.pop()
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                yield alias.name, node.lineno, guarded
+        elif isinstance(node, ast.ImportFrom):
+            if node.level == 0 and node.module in NAMESPACES:
+                for alias in node.names:
+                    # `from google.cloud import bigquery` needs `google.cloud.bigquery`, not `google.cloud`.
+                    name = node.module if alias.name == "*" else node.module + "." + alias.name
+                    yield name, node.lineno, guarded
+            elif node.level == 0 and node.module:
+                yield node.module, node.lineno, guarded
+        elif isinstance(node, try_types):
+            catches = any(catches_import_error(h) for h in node.handlers)
+            for child in node.body:
+                stack.append((child, guarded or catches))
+            for child in node.handlers + node.orelse + node.finalbody:
+                stack.append((child, guarded))
+        else:
+            for child in ast.iter_child_nodes(node):
+                stack.append((child, guarded))
+
+
+def is_local(directory, top):
+    return os.path.isfile(os.path.join(directory, top + ".py")) or os.path.isdir(
+        os.path.join(directory, top)
+    )
+
+
+def importable(module):
+    import importlib.util
+
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (Exception, SystemExit):  # a parent package that fails to import counts as missing
+        return False
+
+
+def scan(paths):
+    found = {}  # module -> {"locations": [...], "guarded": [...]}
+    order = []
+    for given in paths:
+        path = os.path.abspath(given)
+        try:
+            with open(path, "rb") as f:
+                source = f.read()
+            tree = ast.parse(source, filename=path)
+        except SyntaxError as e:
+            fail("%s:%s: SyntaxError: %s" % (path, e.lineno or 0, e.msg))
+        except (OSError, ValueError) as e:  # ValueError: null bytes in the source
+            fail("%s: cannot read: %s" % (path, e))
+        directory = os.path.dirname(path)
+        for module, line, guarded in sorted(collect(tree), key=lambda item: item[1]):
+            top = module.split(".")[0]
+            if top in sys.stdlib_module_names or is_local(directory, top):
+                continue
+            if module not in found:
+                found[module] = {"locations": [], "guarded": []}
+                order.append(module)
+            entry = found[module]
+            location = {"file": path, "line": line}
+            if location not in entry["locations"]:
+                entry["locations"].append(location)
+                entry["guarded"].append(guarded)
+
+    absent = [m for m in order if not importable(m)]
+
+    # `import dlt` and `from dlt.sources import x` need one install, so a missing module that
+    # sits under another missing module folds into it (the shortest missing prefix, never a namespace).
+    def parent_of(module):
+        parts = module.split(".")
+        for n in range(1, len(parts)):
+            prefix = ".".join(parts[:n])
+            if prefix in absent and prefix not in NAMESPACES:
+                return prefix
+        return module
+
+    files = {os.path.abspath(p): i for i, p in enumerate(paths)}
+    merged = {}
+    for module in absent:
+        entry = merged.setdefault(parent_of(module), {"locations": [], "guarded": []})
+        entry["locations"] += found[module]["locations"]
+        entry["guarded"] += found[module]["guarded"]
+
+    missing = []
+    for module in absent:
+        if module not in merged:
+            continue
+        entry = merged[module]
+        pairs = sorted(
+            zip(entry["locations"], entry["guarded"]),
+            key=lambda pair: (files.get(pair[0]["file"], 0), pair[0]["line"]),
+        )
+        missing.append(
+            {
+                "module": module,
+                "top": module.split(".")[0],
+                "locations": [loc for loc, _ in pairs],
+                "optional": all(guarded for _, guarded in pairs),
+            }
+        )
+    return missing
+
+
+def main(argv):
+    if tuple(sys.version_info[:2]) < MIN_PYTHON:
+        fail(
+            "This env's Python is %d.%d; the scan needs Python 3.10 or newer"
+            % tuple(sys.version_info[:2])
+        )
+    if not argv:
+        fail("usage: scan_imports.py <notebook>...")
+    missing = scan(argv)
+    version = "%d.%d.%d" % tuple(sys.version_info[:3])
+    sys.stdout.write(json.dumps({"python": version, "missing": missing}) + "\n")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,90 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Marimo</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--orca-background);
+        color: var(--orca-foreground);
+        font: 13px/1.5 system-ui, sans-serif;
+      }
+      body {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .card {
+        box-sizing: border-box;
+        max-width: 520px;
+        width: calc(100% - 32px);
+        padding: 24px;
+        background: var(--orca-card);
+        color: var(--orca-card-foreground);
+        border: 1px solid var(--orca-border);
+        border-radius: var(--orca-radius);
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .title {
+        margin: 0;
+        font-size: 16px;
+        font-weight: 600;
+      }
+      .muted,
+      .note {
+        color: var(--orca-muted-foreground);
+      }
+      .note {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .danger {
+        color: var(--orca-destructive);
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      button {
+        font: inherit;
+        padding: 6px 12px;
+        border-radius: var(--orca-radius);
+        border: 1px solid var(--orca-input);
+        cursor: pointer;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+      button:focus-visible {
+        outline: 2px solid var(--orca-ring);
+        outline-offset: 2px;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: progress;
+      }
+      .primary {
+        align-self: flex-start;
+        background: var(--orca-primary);
+        color: var(--orca-primary-foreground);
+        border-color: transparent;
+      }
+      .secondary {
+        background: var(--orca-secondary);
+        color: var(--orca-secondary-foreground);
+      }
+      .secondary:hover {
+        background: var(--orca-accent);
+        color: var(--orca-accent-foreground);
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="./badge.ts"></script>
+  </body>
+</html>
