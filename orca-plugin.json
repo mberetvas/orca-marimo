@@ -1,9 +1,36 @@
 {
   "manifestVersion": 2,
   "id": "marimo-notebooks",
-  "name": "Marimo",
+  "name": "Marimo Notebooks (unofficial)",
   "version": "0.1.0",
-  "description": "Find marimo notebooks, open them in an Orca browser tab, and manage the uv environments they run in.",
+  "description": "Unofficial, community-made. Find marimo notebooks, open them in an Orca browser tab, and manage the uv environments they run in.",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Marimo plugin for Orca showing a reactive Python notebook cell connected to a live chart"
+  },
+  "screenshots": [
+    {
+      "path": "assets/screenshots/notebooks.png",
+      "alt": "Marimo Notebooks tab in Orca listing project notebooks with Open, Copy to library, and browser target controls",
+      "caption": "Find and launch project or library marimo notebooks in one click"
+    },
+    {
+      "path": "assets/screenshots/running.png",
+      "alt": "Marimo Running tab in Orca showing active marimo servers with Open and Stop actions",
+      "caption": "Monitor, re-open, and stop running marimo servers from the sidebar"
+    },
+    {
+      "path": "assets/screenshots/envs.png",
+      "alt": "Marimo Envs tab in Orca displaying uv environment assignment and 6-point health diagnostics",
+      "caption": "Create, assign, and verify isolated uv environments per project"
+    },
+    {
+      "path": "assets/screenshots/packages.png",
+      "alt": "Marimo Packages tab in Orca showing missing import checks, bulk package updates, and installed versions",
+      "caption": "Detect missing imports, update packages with undo, and pin versions"
+    }
+  ],
   "engines": {
     "orca": ">=1.4.259"
   },
