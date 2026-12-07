@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "marimo-notebooks",
   "name": "Marimo Notebooks (unofficial)",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Unofficial, community-made. Find marimo notebooks, open them in an Orca browser tab, and manage the uv environments they run in.",
   "icon": "assets/icon.png",
   "cover": {
