@@ -101,6 +101,7 @@ test('library.new creates the library folder and opens a sandbox marimo on <libr
     { workspaceId: 'w1', title: 'marimo: scratch.py', command: expected }
   ])
   assert.ok(expected.includes(`'${LIB}/scratch.py'`))
+  assert.ok(expected.includes("'--watch'"))
   assert.ok(expected.includes("'--sandbox' 'uv'"))
   assert.ok(!expected.includes('--no-sandbox'))
   const runtimes = host.data().storage.runtimes as Record<string, { notebook: string }>

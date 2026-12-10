@@ -15,7 +15,7 @@ test('buildLaunchCommand quotes every part and uses --no-sandbox in env mode', (
       tokenFile: '/r/2718.token',
       notebook: "/tmp/Orca Marimo/it's.py"
     }),
-    "'/e/bin/marimo' 'edit' '--headless' '--no-sandbox' '--skip-update-check' '--port' '2718' '--token-password-file' '/r/2718.token' '/tmp/Orca Marimo/it'\\''s.py'"
+    "'/e/bin/marimo' 'edit' '--headless' '--watch' '--no-sandbox' '--skip-update-check' '--port' '2718' '--token-password-file' '/r/2718.token' '/tmp/Orca Marimo/it'\\''s.py'"
   )
 })
 
@@ -27,6 +27,7 @@ test('buildLaunchCommand in sandbox mode uses --sandbox uv and never --no-sandbo
     tokenFile: '/r/2718.token',
     notebook: '/n.py'
   })
+  assert.ok(cmd.includes("'--watch'"))
   assert.ok(cmd.includes("'--sandbox' 'uv'"))
   assert.ok(!cmd.includes('--no-sandbox'))
 })

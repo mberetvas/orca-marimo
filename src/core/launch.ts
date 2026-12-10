@@ -16,7 +16,8 @@ export async function findFreePort(
 
 /**
  * The shell line that starts marimo for one notebook. `--no-sandbox` matters in env mode: without
- * it marimo can prompt in an unattended terminal and hang. Every part is quoted.
+ * it marimo can prompt in an unattended terminal and hang. `--watch` reloads the notebook when the
+ * `.py` file is edited outside marimo. Every part is quoted.
  */
 export function buildLaunchCommand(args: {
   marimo: string
@@ -29,6 +30,7 @@ export function buildLaunchCommand(args: {
     args.marimo,
     'edit',
     '--headless',
+    '--watch',
     ...(args.mode === 'sandbox' ? ['--sandbox', 'uv'] : ['--no-sandbox']),
     '--skip-update-check',
     '--port',
