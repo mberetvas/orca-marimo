@@ -77,7 +77,7 @@ test('isLocalWorkspace and listLocalWorkspaces keep null/local hostIds and exclu
 })
 
 test('focusedWorkspaceId and targetWorkspace return the focused id or reject no_workspace', async () => {
-  const ok = await setup({ context: FOCUSED('w9') })
+  const ok = await setup({ context: FOCUSED('w9'), workspaces: [ws({ id: 'w9' })] })
   assert.equal(await focusedWorkspaceId(ok.deps), 'w9')
   assert.equal(await targetWorkspace(ok.deps), 'w9')
   await ok.worker.deactivate()
@@ -88,6 +88,27 @@ test('focusedWorkspaceId and targetWorkspace return the focused id or reject no_
     await assert.rejects(targetWorkspace(s.deps), code('no_workspace'))
     await s.worker.deactivate()
   }
+})
+
+test('targetWorkspace rejects a focused workspace that is not local', async () => {
+  for (const workspaces of [[ws({ id: 'w1', hostId: 'ssh:box' })], [ws({ id: 'w1', hostId: 'runtime:1' })], []]) {
+    const s = await setup({ context: FOCUSED('w1'), workspaces })
+    await assert.rejects(
+      targetWorkspace(s.deps),
+      (e: unknown) => code('no_workspace')(e) && (e as Error).message.includes('local workspace')
+    )
+    await s.worker.deactivate()
+  }
+})
+
+test('workspaceForNotebook never falls back to a remote focused workspace', async () => {
+  const s = await setup({
+    context: FOCUSED('remote'),
+    workspaces: [ws({ id: 'remote', path: '/remote', hostId: 'ssh:x' })]
+  })
+  assert.deepEqual(await workspaceForNotebook(s.deps, '/elsewhere/nb.py', null), { id: null, ws: null })
+  assert.deepEqual(await workspaceForNotebook(s.deps, '/elsewhere/nb.py', 'remote'), { id: null, ws: null })
+  await s.worker.deactivate()
 })
 
 test('currentWorkspace joins focused workspace with its projectId', async () => {

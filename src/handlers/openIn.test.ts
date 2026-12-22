@@ -29,6 +29,7 @@ const LSOF = await fixture('lsof.txt')
 const RUN_DIR = '/home/u/.orca-marimo/run'
 const QUIET = '/home/u/.orca-marimo/empty'
 const URL_2718 = 'http://localhost:2718/?access_token=tok'
+const PLAIN_2718 = 'http://localhost:2718/'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const FILE_2718 = `${RUN_DIR}/2718.open.html`
 const FILE_2797 = `${RUN_DIR}/2797.open.html`
@@ -45,7 +46,7 @@ const OWNED: StoredRuntime = {
   terminalId: 't1',
   workspaceId: 'w1',
   tokenFile: `${RUN_DIR}/2797.token`,
-  url: 'http://localhost:2797?access_token=tok',
+  url: 'http://localhost:2797',
   startedAt: 400_000
 }
 const ws = { id: 'w1', kind: 'worktree', name: 'w', project: 'p', projectId: 'p1', path: '/w', branch: 'main', hostId: 'local' }
@@ -84,7 +85,7 @@ async function mount(
       default: (orca: OrcaWorkerApi) => {
         deps = fakeDeps({
           orca,
-          files: { '/w/a.py': NB, [DEFAULT_MARIMO]: '', ...opts.files },
+          files: { '/w/a.py': NB, [DEFAULT_MARIMO]: '', [OWNED.tokenFile]: 'tok', ...opts.files },
           commands: {
             [OPEN_2718]: ok(),
             [OPEN_2797]: ok(),
@@ -140,7 +141,7 @@ test('system: notebook.open writes a 0600 redirect file with the URL, hands only
   made = deps
   // The marimo start loop sleeps between polls too; only the 30 s one matters here.
   const out = await worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' })
-  assert.deepEqual(out, { url: URL_2718, port: 2718, warning: 'marimo-only' })
+  assert.deepEqual(out, { url: PLAIN_2718, port: 2718, warning: 'marimo-only' })
 
   assert.ok(seen.html!.includes(URL_2718), 'the file holds the URL')
   assert.ok(seen.html!.includes('http-equiv="refresh"'))
@@ -235,7 +236,7 @@ test('system: a URL for another port or host is refused before anything is writt
 test('system: runtime.reopen shows the stored server through the redirect file', async () => {
   const { worker, deps } = await mount({ storage: { runtimes: { '2797': OWNED } } })
   assert.deepEqual(await worker.request('runtime.reopen', { port: 2797 }), { ok: true })
-  assert.ok((await deps.fs.readText(FILE_2797)).includes(OWNED.url))
+  assert.ok((await deps.fs.readText(FILE_2797)).includes(`${OWNED.url}?access_token=tok`))
   assert.deepEqual(deps.ran, [PS_CMD, LSOF_CMD, OPEN_2797])
   assert.ok(deps.ran.every((k) => !k.includes('access_token')))
   await worker.deactivate()

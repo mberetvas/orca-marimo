@@ -116,3 +116,16 @@ test('a search that was cut short says so instead of asking to save first', asyn
   assert.ok(describe({ kind: 'none', skipped: 0, truncated: false }).includes('Save the file first'))
   host.dispose()
 })
+
+test('an inline_deps_review refusal reaches the view with its line breaks and pointer to the panel', async () => {
+  const host = mockEditorHost({ text: NB })
+  const message = 'a.py was not opened: ...\n- x @ https://attacker.example/x\nOnly if you trust this file, confirm it in the Marimo panel.'
+  const refuse = async () => {
+    throw Object.assign(new Error(message), { code: 'inline_deps_review' })
+  }
+  for (const state of [await openThis(fakeApi({ openByText: refuse })), await openCandidate(fakeApi({ open: refuse }), '/a.py')]) {
+    assert.deepEqual(state, { kind: 'error', message })
+    assert.equal(describe(state), message)
+  }
+  host.dispose()
+})

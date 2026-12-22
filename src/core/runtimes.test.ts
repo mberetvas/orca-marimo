@@ -176,3 +176,21 @@ test('matchesOwnedServer requires both the stored port and the stored token file
   assert.equal(matchesOwnedServer(live(9, 2719, `/e/bin/marimo edit --port 2719 --token-password-file ${own.tokenFile} /w/a.py`), own), false)
   assert.equal(matchesOwnedServer(live(9, 2718, '/e/bin/marimo edit --port 2718 --no-token /w/a.py'), own), false)
 })
+
+test('reconcile: the owned server wins its port even when a foreign one comes first', () => {
+  const s = stored(2718, NOW - 600_000)
+  const foreign = live(1, 2718, '/x/bin/marimo edit --host 10.0.0.2 --port 2718 /x/other.py')
+  const { rows, keep } = reconcile({ '2718': s }, [foreign, live(2, 2718)], NOW)
+  assert.deepEqual(rows.map((r) => [r.pid, r.owned]), [[2, true]])
+  assert.deepEqual(keep, { '2718': s })
+})
+
+test('reconcile: a stored server whose process exists but does not listen stays starting past STARTING_MS', () => {
+  const s = stored(2718, NOW - 600_000)
+  const { rows, keep } = reconcile({ '2718': s }, [], NOW, [live(9, 2718)])
+  assert.deepEqual(rows.map((r) => [r.owned, r.state]), [[true, 'starting']])
+  assert.deepEqual(keep, { '2718': s })
+  // A shell that merely carries the command line is not the server.
+  const shell = [{ args: `/bin/sh -c marimo edit --token-password-file ${s.tokenFile}` }]
+  assert.deepEqual(reconcile({ '2718': s }, [], NOW, shell).keep, {})
+})

@@ -5,7 +5,8 @@ Usage: <env>/bin/python -I extras.py <dist>
 Reads the installed distribution's metadata: `Provides-Extra` names the extras, and every
 `Requires-Dist` whose marker mentions `extra == "<name>"` counts toward that extra (`marimo[sql]`
 and `marimo[sandbox]` are two requirements, a repeat of the same one is not). A requirement counts
-as installed when its distribution can be found. Prints one JSON object on stdout:
+as installed when its distribution can be found; one that names extras (`marimo[sql]`) also needs
+everything those extras require, followed through further extras. Prints one JSON object on stdout:
   {"dist": "marimo", "version": "0.25.2",
    "extras": [{"name": "sql", "requires": ["duckdb", ...], "installed": 3, "total": 3}]}
 A distribution that is not installed prints {"dist": ..., "error": "not_installed"} and exits 0.
@@ -24,6 +25,7 @@ MIN_PYTHON = (3, 10)
 
 NAME_RE = re.compile(r"^[A-Za-z0-9._-]+")
 DIST_ARG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SUBS_RE = re.compile(r"^\s*\[([^\]]*)\]")
 EXTRA_RE = re.compile(r"""extra\s*==\s*["']([^"']+)["']""")
 
 
@@ -41,6 +43,41 @@ def find(name, search_path=None):
         return None
 
 
+def requirements_of(dist):
+    """Yield (name, sub-extras, extras that pull it in) for every Requires-Dist line of `dist`."""
+    for line in dist.requires or []:
+        body, _, marker = line.partition(";")
+        body = body.strip()
+        m = NAME_RE.match(body)
+        if not m:
+            continue
+        sub = SUBS_RE.match(body[m.end():])
+        subs = sorted({normalize(s.strip()) for s in sub.group(1).split(",") if s.strip()}) if sub else []
+        yield m.group(0), subs, [normalize(e) for e in EXTRA_RE.findall(marker)]
+
+
+def installed(name, subs, search_path=None):
+    """True when `name` is installed and so is everything its extras `subs` require, recursively.
+
+    Bare requirements of a distribution are not followed. A (distribution, extra) pair is read
+    once, so a cycle of extras ends.
+    """
+    pending = [(name, subs)]
+    visited = set()
+    while pending:
+        name, subs = pending.pop()
+        dist = find(name, search_path)
+        if dist is None:
+            return False
+        wanted = {(normalize(name), extra) for extra in subs} - visited
+        if not wanted:
+            continue
+        visited |= wanted
+        extras = {extra for _, extra in wanted}
+        pending += [(dep, dep_subs) for dep, dep_subs, under in requirements_of(dist) if extras.intersection(under)]
+    return True
+
+
 def extras_of(name, search_path=None):
     dist = find(name, search_path)
     if dist is None:
@@ -51,29 +88,23 @@ def extras_of(name, search_path=None):
             declared.append(value)
     requires = {normalize(e): [] for e in declared}
     seen = set()
-    for line in dist.requires or []:
-        body, _, marker = line.partition(";")
-        m = NAME_RE.match(body.strip())
-        if not m:
-            continue
+    for dep, subs, under in requirements_of(dist):
         # `marimo[sql]` and `marimo[sandbox]` are two requirements; the same one twice (one per
         # Python version, say) is one.
-        sub = re.match(r"\s*(\[[^\]]*\])", body.strip()[m.end():])
-        key = normalize(m.group(0)) + (re.sub(r"\s+", "", sub.group(1)).lower() if sub else "")
-        for extra in EXTRA_RE.findall(marker):
-            names = requires.get(normalize(extra))
-            if names is not None and (normalize(extra), key) not in seen:
-                seen.add((normalize(extra), key))
-                names.append(m.group(0))
+        key = (normalize(dep), tuple(subs))
+        for extra in under:
+            if extra in requires and (extra, key) not in seen:
+                seen.add((extra, key))
+                requires[extra].append((dep, subs))
     out = []
     for extra in declared:
-        names = requires[normalize(extra)]
+        deps = requires[normalize(extra)]
         out.append(
             {
                 "name": extra,
-                "requires": names,
-                "installed": sum(1 for n in names if find(n, search_path) is not None),
-                "total": len(names),
+                "requires": [dep for dep, _ in deps],
+                "installed": sum(1 for dep, subs in deps if installed(dep, subs, search_path)),
+                "total": len(deps),
             }
         )
     return {"dist": name, "version": dist.version, "extras": out}

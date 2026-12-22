@@ -65,6 +65,14 @@ export function matchesOwnedServer(server: LiveServer, runtime: StoredRuntime): 
   return server.port === runtime.port && server.args.includes(runtime.tokenFile)
 }
 
+/**
+ * Whether a marimo process started with `runtime`'s token file exists at all, listening or not: a first
+ * sandbox start installs packages for minutes before it listens.
+ */
+export function isProcessAlive(runtime: StoredRuntime, processes: { args: string }[]): boolean {
+  return processes.some((p) => isMarimoServer(p.args) && p.args.includes(runtime.tokenFile))
+}
+
 /** The `--port N`, `--port=N` or `-p N` a marimo command line names, if any. */
 function portArg(args: string): number | null {
   const after = args.slice(args.search(SERVER))
@@ -94,19 +102,26 @@ export function liveServers(
 
 /**
  * Rows for the panel and the stored runtimes to keep. A live server on a port the plugin stored, whose
- * arguments carry the stored token file, is `owned` with its url; any other live server is foreign (no
- * token, so no url), and a record whose port another server now holds is dropped. A stored server not
- * listening yet is `starting` for `STARTING_MS`, then forgotten.
+ * arguments carry the stored token file, is `owned` with its url, and wins the port over any other server
+ * on it; any other live server is foreign (no token, so no url). A stored server not listening yet is
+ * `starting` while a marimo process carries its token file, however long that takes. Without such a process
+ * it is `starting` for `STARTING_MS` and only while no other server holds its port, then forgotten.
  */
 export function reconcile(
   stored: Record<string, StoredRuntime>,
   live: LiveServer[],
-  now: number
+  now: number,
+  processes: { args: string }[] = []
 ): { rows: RuntimeRow[]; keep: Record<string, StoredRuntime> } {
   const rows = new Map<number, RuntimeRow>()
   const keep: Record<string, StoredRuntime> = {}
 
-  for (const server of live) {
+  const isOwned = (server: LiveServer): boolean => {
+    const own = stored[String(server.port)]
+    return own !== undefined && matchesOwnedServer(server, own)
+  }
+  // Owned servers first: a foreign server on the same port number (another address) must not hide ours.
+  for (const server of [...live].sort((a, b) => Number(isOwned(b)) - Number(isOwned(a)))) {
     if (rows.has(server.port)) continue
     const own = stored[String(server.port)]
     if (own && matchesOwnedServer(server, own)) {
@@ -136,7 +151,8 @@ export function reconcile(
   }
 
   for (const own of Object.values(stored)) {
-    if (rows.has(own.port) || now - own.startedAt >= STARTING_MS) continue
+    if (String(own.port) in keep) continue
+    if (!isProcessAlive(own, processes) && (rows.has(own.port) || now - own.startedAt >= STARTING_MS)) continue
     keep[String(own.port)] = own
     rows.set(own.port, {
       port: own.port,

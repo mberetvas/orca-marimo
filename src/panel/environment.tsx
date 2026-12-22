@@ -22,7 +22,7 @@ import {
 } from 'orca'
 import { canModify } from '../core/envs'
 import type { EnvRecord } from '../protocol'
-import { planState, showPlan } from './plan'
+import { isPlanPreparing, planState, requestPlan } from './plan'
 import { createQuery, errorMessage } from './query'
 import { loadStatus, setStatusEnv, StatusSection } from './status'
 
@@ -126,7 +126,7 @@ async function actBusy(run: () => Promise<unknown>): Promise<void> {
 const planRemove = (envId: string) =>
   actBusy(async () => {
     patchForm({ forgetting: null })
-    showPlan(await plugin.request('envs.planRemove', { envId }))
+    await requestPlan(() => plugin.request('envs.planRemove', { envId }))
   })
 
 /** Forget (an env the plugin did not create), after the confirm step: no command runs, the folder stays. */
@@ -140,12 +140,13 @@ const forget = (envId: string) =>
 const planCreate = () =>
   act(async () => {
     const { name, python, packages } = read(form)
-    const plan = await plugin.request('envs.planCreate', {
-      name: name.trim(),
-      ...(python.trim() !== '' ? { python: python.trim() } : {}),
-      packages: packages.split(/[,\s]+/).filter((p) => p !== '')
-    })
-    showPlan(plan)
+    await requestPlan(() =>
+      plugin.request('envs.planCreate', {
+        name: name.trim(),
+        ...(python.trim() !== '' ? { python: python.trim() } : {}),
+        packages: packages.split(/[,\s]+/).filter((p) => p !== '')
+      })
+    )
   })
 
 const addExisting = () =>
@@ -192,7 +193,7 @@ function envLine(env: EnvRow, busy: boolean, forgetting: string | null) {
             variant="outline"
             size="sm"
             icon="delete"
-            disabled={busy}
+            disabled={busy || isPlanPreparing()}
             onPress={() => void planRemove(env.id)}
           >
             Remove
@@ -312,7 +313,7 @@ export function EnvironmentTab() {
             onChange={(packages) => patchForm({ packages })}
           />
           <Row gap="sm" justify="end">
-            <Button tone="accent" size="sm" icon="add" onPress={() => void planCreate()}>
+            <Button tone="accent" size="sm" icon="add" disabled={isPlanPreparing()} onPress={() => void planCreate()}>
               Plan create
             </Button>
           </Row>

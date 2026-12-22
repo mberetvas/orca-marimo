@@ -19,7 +19,7 @@ import type { MissingPackage } from '../protocol'
 import { isEnvLocked } from './environment'
 import { activeTab, selectedNotebook } from './nav'
 import { baseName } from './paths'
-import { showPlan } from './plan'
+import { isPlanPreparing, requestPlan } from './plan'
 import { createQuery, errorMessage } from './query'
 
 interface MissingData {
@@ -41,6 +41,9 @@ export const missingNotebook = (): string | null => missingQuery.read().key
 
 /** The env resolved for the scanned notebook, or null. */
 export const missingEnvId = (): string | null => missingQuery.read().data.envId
+
+/** True while a scan is running. */
+export const isScanning = (): boolean => missingQuery.read().loading
 
 /** Scans the picked notebook's imports. Importing them can be slow, hence the long timeout. */
 export async function loadMissing(): Promise<void> {
@@ -79,11 +82,12 @@ async function install(m: MissingPackage): Promise<void> {
   set(actionError, null)
   const packages = [typed(m)]
   try {
-    const plan =
-      state.data.mode === 'sandbox'
-        ? await plugin.request('packages.planInlineDep', { notebook: state.key, packages })
-        : await plugin.request('packages.planInstall', { envId: state.data.envId, packages })
-    showPlan(plan)
+    const { key: notebook, data } = state
+    await requestPlan(() =>
+      data.mode === 'sandbox'
+        ? plugin.request('packages.planInlineDep', { notebook, packages })
+        : plugin.request('packages.planInstall', { envId: data.envId!, packages })
+    )
   } catch (e) {
     set(actionError, errorMessage(e))
   }
@@ -123,7 +127,7 @@ function MissingRow(props: { m: MissingPackage; locked: boolean }) {
           key={`install-${id}`}
           tone="accent"
           size="sm"
-          disabled={locked || typed(m).trim() === ''}
+          disabled={locked || isPlanPreparing() || typed(m).trim() === ''}
           onPress={() => void install(m)}
         >
           Install

@@ -61,6 +61,10 @@ interface Opening {
   /** The error's plugin code, for the follow-up link (e.g. `env_missing`). */
   errorCode?: string | null
   warning: 'marimo-only' | null
+  /** The server shown still runs in another env than the notebook's now. */
+  envWarning?: string
+  /** The notebook refused with `inline_deps_review`: "Open anyway" resends its open. */
+  review?: NotebookInfo
 }
 const opening = atom<Opening>('notebooks.opening', { path: null, error: null, warning: null }, { persist: 'memory' })
 
@@ -130,25 +134,36 @@ export function watchNotebooks(): Disposable {
   return on('workspace.changed', () => void loadNotebooks())
 }
 
-/** Starts marimo for a notebook and opens it in an Orca browser tab. */
-export async function openNotebook(n: NotebookInfo): Promise<void> {
+/** Drops an "Open anyway" prompt once another notebook (or none) is selected. */
+function dropReviewOfOther(path: string | null): void {
+  const { review } = read(opening)
+  if (review && review.path !== path) set(opening, { path: null, error: null, warning: null })
+}
+
+/**
+ * Starts marimo for a notebook and opens it in an Orca browser tab. `trustInlineDeps` is for this one request
+ * only: it is set by "Open anyway" and never remembered.
+ */
+export async function openNotebook(n: NotebookInfo, trustInlineDeps = false): Promise<void> {
   if (read(opening).path !== null) return
   set(selected, n.path) // "Install missing" scans the notebook that was just opened
   set(opening, { path: n.path, error: null, warning: null })
   try {
     const r = await plugin.request(
       'notebook.open',
-      { path: n.path, workspaceId: n.workspaceId },
+      { path: n.path, workspaceId: n.workspaceId, ...(trustInlineDeps ? { trustInlineDeps: true } : {}) },
       { timeoutMs: LONG_REQUEST_MS }
     )
-    set(opening, { path: null, error: null, warning: r.warning })
+    set(opening, { path: null, error: null, warning: r.warning, envWarning: r.envWarning })
     void loadRunning() // the Running tab lists the server just started
   } catch (e) {
+    const errorCode = (e as { code?: string } | null)?.code ?? null
     set(opening, {
       path: null,
       error: errorMessage(e),
-      errorCode: (e as { code?: string } | null)?.code ?? null,
-      warning: null
+      errorCode,
+      warning: null,
+      review: errorCode === 'inline_deps_review' ? n : undefined
     })
   }
 }
@@ -156,9 +171,23 @@ export async function openNotebook(n: NotebookInfo): Promise<void> {
 function OpenStatus() {
   const state = read(opening)
   if (state.path !== null) return <Spinner label={`Starting marimo for ${baseName(state.path)}`} />
+  const { review } = state
   return (
     <>
-      {state.error !== null ? (
+      {state.error !== null && review ? (
+        <Callout tone="warning">
+          <Stack gap="xs">
+            {state.error.split('\n').map((line, i) => (
+              <Text key={i}>{line}</Text>
+            ))}
+            {read(selected) === review.path ? (
+              <Button variant="outline" size="sm" onPress={() => void openNotebook(review, true)}>
+                Open anyway
+              </Button>
+            ) : null}
+          </Stack>
+        </Callout>
+      ) : state.error !== null ? (
         <Callout tone="danger">
           <Stack gap="xs">
             <Text>{state.error}</Text>
@@ -168,6 +197,7 @@ function OpenStatus() {
           </Stack>
         </Callout>
       ) : null}
+      {state.envWarning ? <Callout tone="warning">{state.envWarning}</Callout> : null}
       {state.warning === 'marimo-only' ? (
         <Callout tone="warning">
           <Stack gap="xs">
@@ -212,8 +242,10 @@ function SectionTable(props: { section: Section; loading: boolean }) {
         selectionMode="single"
         selected={own ? [pick] : []}
         onSelectionChange={({ keys }) => {
-          if (keys.length > 0) set(selected, keys[0])
-          else if (own) set(selected, null)
+          if (keys.length === 0 && !own) return
+          const next = keys.length > 0 ? String(keys[0]) : null
+          set(selected, next)
+          dropReviewOfOther(next)
         }}
         onRowAction={({ key }) => {
           const n = find(key)

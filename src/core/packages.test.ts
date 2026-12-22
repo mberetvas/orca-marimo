@@ -48,6 +48,22 @@ test('parseDryRun reads the real output with a new package', async () => {
   assert.deepEqual(parseDryRun(await fixture('dry-run-changes.txt')), [{ name: 'tabulate', from: null, to: '0.10.0' }])
 })
 
+test('parseDryRun reads the real lines of packages installed from a wheel or a path', async () => {
+  assert.deepEqual(parseDryRun(await fixture('dry-run-sources.txt')), [
+    { name: 'demo', from: '1.0', to: '2.0' },
+    { name: 'edit-pkg', from: '0.1', to: '0.2' },
+    { name: 'src-pkg', from: '0.1', to: '0.2' }
+  ])
+})
+
+test('parseDryRun ignores a source suffix on - and + lines, whatever the path holds', () => {
+  const text = ' - gone==3.1 (from file:///tmp/a (b) c/gone)\n + new==1.0 (from file:///tmp/my dir (x)/new-1.0-py3-none-any.whl)\n'
+  assert.deepEqual(parseDryRun(text), [
+    { name: 'gone', from: '3.1', to: null },
+    { name: 'new', from: null, to: '1.0' }
+  ])
+})
+
 test('parseDryRun reads nothing from an output that would make no changes', async () => {
   assert.deepEqual(parseDryRun(await fixture('dry-run.txt')), [])
   assert.deepEqual(parseDryRun(''), [])

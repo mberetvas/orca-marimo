@@ -23,7 +23,7 @@ import { LONG_REQUEST_MS } from '../protocol'
 import { envChoices, isEnvLocked } from './environment'
 import { activeTab, selectedNotebook } from './nav'
 import { loadExtras, renderExtrasSection } from './packages-extras'
-import { loadMissing, missingEnvId, missingNotebook, MissingSection } from './packages-missing'
+import { isScanning, loadMissing, missingEnvId, missingNotebook, MissingSection } from './packages-missing'
 import {
   renderAddByNameSection,
   renderHealthSection,
@@ -31,7 +31,7 @@ import {
   resetEnvTools
 } from './packages-tools'
 import { heldByText, loadUpdates, outdatedFor, renderUpdatesSection } from './packages-updates'
-import { showPlan } from './plan'
+import { isPlanPreparing, requestPlan } from './plan'
 import { createQuery, errorMessage } from './query'
 
 /** The env the sections below the Missing list act on; null follows the notebook's env, else `default`. */
@@ -51,17 +51,15 @@ const sectionError = atom<{ section: Section; message: string } | null>('package
 /** The env the env sections act on. */
 const targetEnv = () => read(chosenEnv) ?? missingEnvId() ?? 'default'
 
+/** True while the running scan, not a manual choice, will decide the env: nothing may act on `default` yet. */
+const envUndecided = () => read(chosenEnv) === null && read(selectedNotebook) !== null && isScanning()
+
 /** The package whose extras are shown: the picked row of Installed, else marimo. */
 const extrasDist = () => read(picked) ?? 'marimo'
 
 /** A manual env choice belongs to the notebook that was picked when it was made: another notebook follows its own env. */
 function forgetEnvChoiceOfOtherNotebook(): void {
   if (missingNotebook() !== read(selectedNotebook)) set(chosenEnv, null)
-}
-
-async function rescanMissing(): Promise<void> {
-  forgetEnvChoiceOfOtherNotebook()
-  await loadMissing()
 }
 
 /**
@@ -82,6 +80,11 @@ export async function loadPackages(): Promise<void> {
 
 /** The packages of the target env, and which of them are outdated. */
 export async function loadInstalled(): Promise<void> {
+  // The scan is still running: the caller that started it loads the lists when it is done.
+  if (envUndecided()) {
+    installedQuery.markLoading()
+    return
+  }
   const envId = targetEnv()
   void loadUpdates(envId)
   void loadExtras(envId, extrasDist())
@@ -110,7 +113,7 @@ function chooseEnv(envId: string): void {
 async function askPlan(section: Section, ask: () => Promise<CommandPlan>): Promise<void> {
   set(sectionError, null)
   try {
-    showPlan(await ask())
+    await requestPlan(ask)
   } catch (e) {
     set(sectionError, { section, message: errorMessage(e) })
   }
@@ -139,6 +142,8 @@ const installedRow = (p: InstalledPackage, outdated: OutdatedRow[]): TableRow =>
 function EnvSections() {
   const envId = targetEnv()
   const locked = isEnvLocked(envId)
+  const waiting = envUndecided()
+  const cannotPlan = locked || waiting || isPlanPreparing()
   const list = installedQuery.read()
   const rows = list.key === envId ? list.data : []
   const pick = read(picked)
@@ -157,8 +162,13 @@ function EnvSections() {
             <Link onPress={() => set(activeTab, 'environment')}>Allow changes in the Envs tab</Link>
           </Stack>
         ) : null}
+        {waiting ? (
+          <Text muted size="xs">
+            Waiting for the notebook scan to pick the env.
+          </Text>
+        ) : null}
       </Box>
-      {renderUpdatesSection(envId, locked, errorOf('updates'), planFor('updates'))}
+      {renderUpdatesSection(envId, locked, waiting, errorOf('updates'), planFor('updates'))}
       <Stack gap="xs">
         <Row gap="sm" align="center" justify="between">
           <Text weight="semibold" size="sm">
@@ -170,7 +180,7 @@ function EnvSections() {
             tooltip="Refresh installed"
             variant="ghost"
             size="sm"
-            disabled={list.loading}
+            disabled={list.loading || waiting}
             onPress={() => void loadInstalled()}
           />
         </Row>
@@ -186,7 +196,7 @@ function EnvSections() {
               variant="outline"
               tone="danger"
               size="sm"
-              disabled={pick === null || locked}
+              disabled={pick === null || cannotPlan}
               onPress={() => pick !== null && void askPlan('installed', () => plugin.request('packages.planUninstall', { envId, name: pick }))}
             >
               Uninstall
@@ -206,7 +216,7 @@ function EnvSections() {
               key="pin"
               variant="outline"
               size="sm"
-              disabled={pick === null || locked || read(pinVersion).trim() === ''}
+              disabled={pick === null || cannotPlan || read(pinVersion).trim() === ''}
               onPress={() =>
                 pick !== null &&
                 void askPlan('installed', () =>
@@ -229,7 +239,7 @@ function EnvSections() {
           onSelectionChange={({ keys }) => {
             const next = keys.length > 0 ? String(keys[0]) : null
             set(picked, next)
-            void loadExtras(envId, next ?? 'marimo')
+            if (!waiting) void loadExtras(envId, next ?? 'marimo')
           }}
         />
         <Text muted size="xs">
@@ -237,10 +247,10 @@ function EnvSections() {
         </Text>
       </Stack>
       <Separator />
-      {renderExtrasSection(envId, extrasDist(), pick !== null, locked, errorOf('extras'), planFor('extras'))}
-      {renderAddByNameSection(envId, locked, errorOf('add'), () => set(sectionError, null), planFor('add'))}
-      {renderInstallFromFileSection(envId, locked, errorOf('file'), planFor('file'))}
-      {renderHealthSection(envId)}
+      {renderExtrasSection(envId, extrasDist(), pick !== null, locked || waiting, errorOf('extras'), planFor('extras'))}
+      {renderAddByNameSection(envId, locked, waiting, errorOf('add'), () => set(sectionError, null), planFor('add'))}
+      {renderInstallFromFileSection(envId, locked || waiting, errorOf('file'), planFor('file'))}
+      {renderHealthSection(envId, waiting)}
     </Stack>
   )
 }
@@ -248,7 +258,7 @@ function EnvSections() {
 export function PackagesTab() {
   return (
     <Stack gap="sm">
-      <MissingSection onRescan={() => void rescanMissing()} />
+      <MissingSection onRescan={() => void loadPackages()} />
       <EnvSections />
     </Stack>
   )

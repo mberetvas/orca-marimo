@@ -1,6 +1,6 @@
 // The one place a command is shown before it runs. Every task that runs a command sets
 // `pendingPlan` and the panel draws it with PlanView; nothing else renders commands.
-import { atom, Button, Callout, Card, CodeView, plugin, read, Row, set, Stack } from 'orca'
+import { atom, Button, Callout, Card, CodeView, plugin, read, Row, set, Spinner, Stack } from 'orca'
 import type { CommandPlan } from '../protocol'
 import { errorMessage } from './query'
 
@@ -14,24 +14,56 @@ export const planState = atom<{ busy: boolean; message: string | null; error: st
   { persist: 'memory' }
 )
 
-/** Puts a plan on screen for Confirm; clears what the previous one left. */
-export function showPlan(plan: CommandPlan): void {
+/** True from a plan request until its answer: every button that asks for a plan is off meanwhile. */
+const preparing = atom<boolean>('plan.preparing', false, { persist: 'memory' })
+export const isPlanPreparing = (): boolean => read(preparing)
+/** The number of the newest plan request; only its answer reaches the screen. */
+let latest = 0
+
+const dropPlan = (plan: CommandPlan) => void plugin.request('plan.cancel', { id: plan.id }).catch(() => {})
+
+/**
+ * Asks for a plan and puts it on screen for Confirm; a failure is thrown to the caller. An answer that a
+ * newer request has overtaken is ignored, and its plan is cancelled so it does not stay in storage.
+ */
+export async function requestPlan(ask: () => Promise<CommandPlan>): Promise<void> {
+  const mine = ++latest
+  set(preparing, true)
+  let plan: CommandPlan
+  try {
+    plan = await ask()
+  } catch (e) {
+    if (mine !== latest) return
+    set(preparing, false)
+    throw e
+  }
+  if (mine !== latest) {
+    dropPlan(plan)
+    return
+  }
+  set(preparing, false)
   set(planState, { busy: false, message: null, error: null })
   set(pendingPlan, plan)
 }
 
-/** Confirm: runs the stored plan in a terminal of the focused workspace. A failure keeps the plan. */
+/**
+ * Confirm: runs the stored plan in a terminal of the focused workspace. A failure keeps the plan. A newer
+ * plan that arrived meanwhile stays on screen, and the outcome then names the plan it belongs to.
+ */
 export async function confirmPlan(plan: CommandPlan, after?: () => void): Promise<void> {
   set(planState, { busy: true, message: null, error: null })
+  const onScreen = () => read(pendingPlan)?.id === plan.id
+  const named = (text: string) => (onScreen() || read(pendingPlan) === null ? text : `${plan.title}: ${text}`)
   let ran: { terminalId: string | null }
   try {
     ran = await plugin.request('plan.run', { id: plan.id })
   } catch (e) {
-    set(planState, { busy: false, message: null, error: errorMessage(e) })
+    set(planState, { busy: false, message: null, error: named(errorMessage(e)) })
     return
   }
-  set(pendingPlan, null)
-  set(planState, { busy: false, message: ran.terminalId === null ? 'Copied' : 'Running in terminal', error: null })
+  const message = named(ran.terminalId === null ? 'Copied' : 'Running in terminal')
+  if (onScreen()) set(pendingPlan, null)
+  set(planState, { busy: false, message, error: null })
   after?.()
 }
 
@@ -39,7 +71,12 @@ export async function confirmPlan(plan: CommandPlan, after?: () => void): Promis
 export function cancelPlan(plan: CommandPlan): void {
   set(pendingPlan, null)
   set(planState, { busy: false, message: null, error: null })
-  void plugin.request('plan.cancel', { id: plan.id }).catch(() => {})
+  dropPlan(plan)
+}
+
+/** Shown while a plan is being prepared (a uv dry-run can take a while). */
+export function PlanPending() {
+  return read(preparing) ? <Spinner label="Preparing a plan" /> : null
 }
 
 /** The success or error line under the plan, drawn by the panel. */

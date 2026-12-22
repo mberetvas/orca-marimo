@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 import { assert, test } from 'orca/testing'
 import { nodeFs } from '../worker/fs'
-import { buildLaunchCommand, findFreePort, parseMarimoUrl, tabSelector } from './launch'
+import { buildLaunchCommand, findFreePort, parseMarimoUrl, tabSelector, redactTokens, stripToken, withToken } from './launch'
 
 const fixtureDir = fileURLToPath(new URL('../../test/fixtures/', import.meta.url))
 const lines = async (name: string) => (await nodeFs.readText(`${fixtureDir}${name}`)).split('\n')
@@ -89,4 +89,17 @@ test('parseMarimoUrl returns null when the only URL is on another port', () => {
 test('tabSelector: path for a worktree, folder:<id> for a folder', () => {
   assert.equal(tabSelector({ kind: 'worktree', path: '/w/a b', id: 'w1' }), 'path:/w/a b')
   assert.equal(tabSelector({ kind: 'folder', path: '/f', id: 'f1' }), 'folder:f1')
+})
+
+test('stripToken and withToken: the token is only in the URL built for a browser', () => {
+  assert.equal(stripToken('http://localhost:2718/?access_token=abc'), 'http://localhost:2718/')
+  assert.equal(stripToken('http://localhost:2718?access_token=abc&file=a'), 'http://localhost:2718?file=a')
+  assert.equal(stripToken('http://localhost:2718/?file=a&access_token=abc'), 'http://localhost:2718/?file=a')
+  assert.equal(withToken('http://localhost:2718/', 'abc'), 'http://localhost:2718/?access_token=abc')
+  assert.equal(withToken('http://localhost:2718/?file=a', 'abc'), 'http://localhost:2718/?file=a&access_token=abc')
+})
+
+test('redactTokens removes access_token values and the known token', () => {
+  assert.equal(redactTokens('u ?access_token=abc&x=1'), 'u ?access_token=<redacted>&x=1')
+  assert.equal(redactTokens('got s3c\nr3t here', 's3cr3t'), 'got <redacted> here')
 })

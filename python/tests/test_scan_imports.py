@@ -113,7 +113,8 @@ class ScanImportsTest(unittest.TestCase):
     def test_from_import_uses_the_module_not_the_name(self):
         nb = self.write("nb.py", "from dlt.sources import rest\n")
         (row,) = self.scan(nb)["missing"]
-        self.assertEqual(row["module"], "dlt.sources")
+        # `dlt` is missing too, so the submodule folds into it; `rest` is never part of the name.
+        self.assertEqual(row["module"], "dlt")
 
     def test_from_import_of_a_namespace_package_yields_each_name_as_a_submodule(self):
         nb = self.write(
@@ -195,7 +196,7 @@ class ScanImportsTest(unittest.TestCase):
             "from dlt.sources.helpers.rest_client.paginators import X\nimport other.sub\n",
         )
         rows = {r["module"]: r for r in self.scan(nb)["missing"]}
-        self.assertEqual(sorted(rows), ["dlt", "other.sub"])
+        self.assertEqual(sorted(rows), ["dlt", "other"])
         self.assertEqual([loc["line"] for loc in rows["dlt"]["locations"]], [1, 2, 3])
         self.assertFalse(rows["dlt"]["optional"])
 
@@ -208,6 +209,50 @@ class ScanImportsTest(unittest.TestCase):
         (row,) = self.scan(nb)["missing"]
         self.assertEqual(row["module"], "orjson")
         self.assertFalse(row["optional"])
+
+    def test_output_from_an_imported_parent_stays_off_stdout(self):
+        # The script runs with -I from a temp dir, so the noisy package is put on the path by hand.
+        self.write(
+            "site/noisy/__init__.py",
+            "import atexit, os, sys\n"
+            "print('banner')\n"
+            "os.write(1, b'low level\\n')\n"
+            "atexit.register(lambda: print('bye'))\n"
+            "atexit.register(os.write, 1, b'low bye\\n')\n",
+        )
+        nb = self.write("nb.py", "import noisy.locals\n")
+        code = "import sys, runpy\nsys.path.append(%r)\nsys.argv = [%r, %r]\nrunpy.run_path(%r, run_name='__main__')\n"
+        code = code % (os.path.join(self.dir, "site"), SCRIPT, nb, SCRIPT)
+        proc = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        (row,) = json.loads(proc.stdout)["missing"]
+        self.assertEqual(row["module"], "noisy.locals")
+        self.assertEqual(len(proc.stdout.splitlines()), 1)
+        for text in ("banner", "low level", "bye", "low bye"):
+            self.assertIn(text, proc.stderr)
+
+    def test_submodules_fold_into_a_missing_package_that_is_not_imported_itself(self):
+        nb = self.write(
+            "nb.py",
+            "from sklearn.model_selection import x\n"
+            "try:\n    from sklearn.linear_model import y\nexcept ImportError:\n    pass\n"
+            "import sklearn.a, sklearn.b\n",
+        )
+        (row,) = self.scan(nb)["missing"]
+        self.assertEqual((row["module"], row["top"]), ("sklearn", "sklearn"))
+        self.assertEqual([loc["line"] for loc in row["locations"]], [1, 3, 6])
+        self.assertFalse(row["optional"])
+
+    def test_folding_stops_below_a_namespace(self):
+        nb = self.write(
+            "nb.py",
+            "import google.protobuf.json_format\nfrom google.protobuf.message import M\n"
+            "from azure.storage.blob import B\nfrom azure.storage import queue\n",
+        )
+        self.assertEqual(
+            sorted(r["module"] for r in self.scan(nb)["missing"]),
+            ["azure.storage.blob", "azure.storage.queue", "google.protobuf"],
+        )
 
     def test_several_notebooks_group_by_module(self):
         a = self.write("a.py", "import dlt\n")

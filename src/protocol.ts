@@ -79,10 +79,13 @@ export interface StoredRuntime {
   terminalId: string
   workspaceId: string
   tokenFile: string
+  /** The server's address without the access token: the token is only in `tokenFile`. */
   url: string
   startedAt: number
   /** The env whose marimo runs it. Absent on records saved before this was recorded: such a server blocks no env removal. */
   envId?: string
+  /** How it was launched; absent on records saved before this was recorded. */
+  mode?: 'sandbox' | 'env'
 }
 /** One import of a notebook that its env cannot import; `guess` is the editable package name, empty for a namespace package, whose `hint` says why. */
 export interface MissingPackage {
@@ -143,6 +146,7 @@ export type PluginErrorCode =
   | 'open_failed'
   | 'env_in_use'
   | 'runtime_check_failed'
+  | 'inline_deps_review'
 
 declare module 'orca' {
   // Each task adds its entries here: `'name': { input: {...}; output: {...} }`.
@@ -227,8 +231,13 @@ declare module 'orca' {
     }
     /** Starts marimo for a notebook in an Orca terminal and shows it as `openIn` (plugin storage) says: an Orca browser tab, or the system browser. */
     'notebook.open': {
-      input: { path: string; workspaceId: string | null }
-      output: { url: string; port: number; warning: 'marimo-only' | null }
+      /**
+       * `trustInlineDeps`: the person accepted a notebook whose inline metadata takes packages from outside the
+       * default index. Without it such a sandbox start rejects with `inline_deps_review`, listing the entries.
+       */
+      input: { path: string; workspaceId: string | null; trustInlineDeps?: boolean }
+      /** `envWarning`: the server shown still runs in another env than the one the notebook resolves to now. */
+      output: { url: string; port: number; warning: 'marimo-only' | null; envWarning?: string }
     }
     /**
      * Finds the notebook whose text hashes to `hash` (SHA-256 hex of the UTF-8 text, as the badge editor computes

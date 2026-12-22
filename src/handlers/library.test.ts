@@ -17,6 +17,7 @@ const fixture = await nodeFs.readText(
 )
 const MARIMO_LINES = fixture.replaceAll('2799', '2718').replaceAll('spiketoken123', 'tok').split('\n')
 const URL_2718 = 'http://localhost:2718/?access_token=tok'
+const PLAIN_2718 = 'http://localhost:2718/'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const TOKEN_FILE = '/home/u/.orca-marimo/run/2718.token'
 const LIB = '/home/u/Orca Marimo/notebooks'
@@ -87,7 +88,7 @@ const stored = (host: ReturnType<typeof mockHost>, plan: CommandPlan) => host.da
 test('library.new creates the library folder and opens a sandbox marimo on <library>/<name>.py', async () => {
   const { host, worker, deps } = await mount()
   const out = await worker.request('library.new', { name: 'scratch' })
-  assert.deepEqual(out, { path: `${LIB}/scratch.py`, url: URL_2718, port: 2718, warning: null })
+  assert.deepEqual(out, { path: `${LIB}/scratch.py`, url: PLAIN_2718, port: 2718, warning: null })
   assert.equal(await deps.fs.exists(LIB), true)
   // The path has a space: it reaches the launch command as one quoted argument, in sandbox mode.
   const expected = buildLaunchCommand({

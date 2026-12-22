@@ -5,7 +5,7 @@ import { activeTab, validTab } from './panel/nav'
 import { loadLibrary } from './panel/library'
 import { loadNotebooks, NotebooksTab, watchNotebooks } from './panel/notebooks'
 import { RunningTab, loadRunning, watchRunning } from './panel/running'
-import { cancelPlan, confirmPlan, PlanOutcome, PlanView, pendingPlan, planState } from './panel/plan'
+import { cancelPlan, confirmPlan, PlanOutcome, PlanPending, PlanView, pendingPlan, planState } from './panel/plan'
 import { loadPackages, PackagesTab } from './panel/packages'
 import { loadStatus } from './panel/status'
 
@@ -37,6 +37,7 @@ export default function Panel() {
           onCancel={() => cancelPlan(plan)}
         />
       ) : null}
+      <PlanPending />
       <PlanOutcome />
       <Tabs
         label="Marimo"

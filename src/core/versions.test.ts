@@ -39,6 +39,34 @@ test('compareVersions: a post-release or local version sorts after its release',
   assert.equal(compareVersions('1.0', '1.0.post1'), -1)
 })
 
+test('compareVersions orders pre, post and dev segments as PEP 440 does', () => {
+  const ordered = [
+    '1.0.dev1',
+    '1.0a1.dev1',
+    '1.0a1',
+    '1.0a1.post1',
+    '1.0rc1',
+    '1.0',
+    '1.0+local',
+    '1.0.post1.dev1',
+    '1.0.post1',
+    '1.0.post2'
+  ]
+  for (let i = 1; i < ordered.length; i++) {
+    assert.equal(compareVersions(ordered[i - 1], ordered[i]), -1)
+    assert.equal(compareVersions(ordered[i], ordered[i - 1]), 1)
+  }
+})
+
+test('compareVersions: implicit numbers are zero and lenient spellings match', () => {
+  assert.equal(compareVersions('1.0.post', '1.0.post0'), 0)
+  assert.equal(compareVersions('1.0-1', '1.0.post1'), 0)
+  assert.equal(compareVersions('1.0_rev_2', '1.0.post2'), 0)
+  assert.equal(compareVersions('1.0.dev', '1.0.dev0'), 0)
+  assert.equal(compareVersions('1.0-alpha', '1.0a0'), 0)
+  assert.equal(compareVersions('v1.0.preview-2', '1.0rc2'), 0)
+})
+
 const nb = (path: string, generatedWith: string | null): NotebookInfo => ({
   path,
   workspaceId: 'w1',

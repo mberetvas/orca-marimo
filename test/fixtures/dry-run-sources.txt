@@ -1,0 +1,11 @@
+Using Python 3.14.6 environment at: /Users/me/.orca-marimo/envs/marimotastic
+Resolved 3 packages in 1ms
+Would download 3 packages
+Would uninstall 3 packages
+Would install 3 packages
+ - demo==1.0 (from file:///tmp/pkgs/w%20(old)%20dir/demo-1.0-py3-none-any.whl)
+ + demo==2.0
+ - edit-pkg==0.1 (from file:///tmp/pkgs/edit%20(me))
+ + edit-pkg==0.2
+ - src-pkg==0.1 (from file:///tmp/pkgs/src%20dir%20(x))
+ + src-pkg==0.2
