@@ -15,6 +15,9 @@ const AZURE_GROUPS = new Set(['ai', 'data', 'keyvault', 'monitor', 'search', 'st
 
 const hyphenate = (part: string) => part.replaceAll('_', '-')
 
+/** A generated client's API version (`_v1`, `_v1beta1`, `_v1p1beta1`): part of the module name, not of the package's. */
+const API_VERSION = /(?<=.)_v\d+(p\d+)?((alpha|beta)\d*)?$/
+
 /**
  * The package to install for an import: the table's longest dotted prefix, else the naming rule of
  * a namespace (`google.cloud.<x>` is `google-cloud-<x>`, `azure.<x>` is `azure-<x>`), else the
@@ -30,7 +33,8 @@ export function guessPackage(module: string): string | undefined {
     if (alias !== undefined) return alias
   }
   if (parts[0] === 'google') {
-    return parts[1] === 'cloud' && parts.length > 2 ? `google-cloud-${hyphenate(parts[2])}` : undefined
+    if (parts[1] !== 'cloud' || parts.length < 3) return undefined
+    return `google-cloud-${hyphenate(parts[2].replace(API_VERSION, ''))}`
   }
   if (parts[0] === 'azure') {
     if (parts.length < 2) return undefined

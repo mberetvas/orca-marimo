@@ -211,17 +211,25 @@ test('runPlan of an upgrade plan writes the snapshot only once the terminal exis
   hostRef = host
   await runPlan(deps, (await savePlan(deps, UPGRADE)).id, 'w1')
   assert.deepEqual(atTerminal, { at: 5, freeze: 'old==1\n' }, 'while the terminal opens the old snapshot is still there')
-  assert.deepEqual(host.data().storage['snapshot:default'], { at: 1_000_000, freeze: FREEZE })
+  assert.deepEqual(host.data().storage['snapshot:default'], {
+    at: 1_000_000,
+    freeze: FREEZE,
+    previous: { at: 5, freeze: 'old==1\n' }
+  })
   await worker.deactivate()
 })
 
-test('runPlan of an upgrade plan keeps only the latest snapshot of the env', async () => {
+test('runPlan of an upgrade plan keeps the latest snapshot of the env and the one before it, no more', async () => {
   const { host, worker, deps } = await setup({
-    storage: { 'snapshot:default': { at: 5, freeze: 'old==1\n' } },
+    storage: { 'snapshot:default': { at: 5, freeze: 'old==1\n', previous: { at: 1, freeze: 'older==1\n' } } },
     commands: { [FREEZE_KEY]: { code: 0, stdout: FREEZE, stderr: '' } }
   })
   await runPlan(deps, (await savePlan(deps, UPGRADE)).id, 'w1')
-  assert.deepEqual(host.data().storage['snapshot:default'], { at: 1_000_000, freeze: FREEZE })
+  assert.deepEqual(host.data().storage['snapshot:default'], {
+    at: 1_000_000,
+    freeze: FREEZE,
+    previous: { at: 5, freeze: 'old==1\n' }
+  })
   await worker.deactivate()
 })
 

@@ -188,19 +188,24 @@ interface Scan {
   processes: { pid: number; args: string }[]
 }
 
-/** Every process, and every marimo server listening on this computer, from `ps` and `lsof`. Rejects when either cannot run. */
-async function scan(deps: Deps): Promise<Scan> {
+/** Every process on this computer, from `ps`. */
+async function listProcesses(deps: Deps): Promise<Scan['processes']> {
   const ps = await deps.run.run(PS, ['-axo', 'pid=,args='])
   if (ps.code !== 0) {
     throw new Error(`Could not list processes: ${(ps.stderr || ps.stdout).trim() || `ps exited with ${ps.code}`}`)
   }
+  return parsePs(ps.stdout)
+}
+
+/** Every process, and every marimo server listening on this computer, from `ps` and `lsof`. Rejects when either cannot run. */
+async function scan(deps: Deps): Promise<Scan> {
+  const processes = await listProcesses(deps)
   // lsof exits 1 when nothing listens, and 1 again for a warning with output: only a missing or
   // timed-out binary is a failure.
   const lsof = await deps.run.run(LSOF, ['-nP', '-iTCP', '-sTCP:LISTEN', '-Fpn'])
   if (lsof.code === 127 || lsof.code === 124) {
     throw new Error(`Could not list listening ports: ${lsof.stderr.trim() || `lsof exited with ${lsof.code}`}`)
   }
-  const processes = parsePs(ps.stdout)
   return { processes, live: liveServersOf(processes, parseLsof(lsof.stdout)) }
 }
 
@@ -387,7 +392,7 @@ async function recoverStuckTab(deps: Deps, bin: string, selector: string, port: 
     if (typeof tab?.url !== 'string' || typeof tab.loaded !== 'boolean') return log('check-failed')
     if (!tab.url.includes('access_token=') || tab.loaded) return log('no')
 
-    const plain = `http://localhost:${port}/`
+    const plain = predictedUrl(port)
     const created = await deps.run.run(bin, ['tab', 'create', '--url', plain, '--worktree', selector, '--json'], {
       timeoutMs: TAB_CREATE_TIMEOUT_MS
     })
@@ -512,7 +517,7 @@ async function findExisting(deps: Deps, notebook: string): Promise<{ own: Stored
 // ---- Launching ----
 
 /** The address marimo serves on this port, known before marimo prints it. */
-const predictedUrl = (port: number): string => `http://localhost:${port}/`
+const predictedUrl = (port: number): string => `http://127.0.0.1:${port}/`
 
 /**
  * Reads the server's terminal until marimo prints its URL, then stores it (unless the record was dropped
@@ -774,18 +779,32 @@ export async function reopenRuntime(deps: Deps, port: number): Promise<{ ok: tru
   return { ok: true as const }
 }
 
-/** Stops an owned server by closing its terminal, cleaning up its secret files and stored record. */
+/**
+ * Stops an owned server by closing its terminal, then cleans up its secret files and stored record. The
+ * terminal is closed only while a marimo process carries the record's token file (listening or still
+ * starting): once marimo has exited, the user may be running something else there. `ps` alone answers
+ * that. When it cannot run, nothing is closed or forgotten: closing blind could kill that other work.
+ */
 export async function stopRuntime(deps: Deps, port: number): Promise<{ ok: true }> {
   const own = await ownedRuntime(deps, port)
+  const refuse = (reason: unknown) =>
+    new Error(
+      `Could not stop marimo on port ${port}: ${reason instanceof Error ? reason.message : String(reason)}. Close its terminal yourself.`
+    )
+  const alive = async (): Promise<boolean> => isProcessAlive(own, await listProcesses(deps))
+  let running: boolean
   try {
-    await deps.orca.host.call('terminal.close', { terminalId: own.terminalId })
+    running = await alive()
   } catch (e) {
-    // The user may have closed the terminal already: then the server is gone and we clean up. If it
-    // still runs, the host refused: keep the record and token so the server is not lost.
-    const { live, processes } = await scan(deps)
-    if (live.some((s) => matchesOwnedServer(s, own)) || isProcessAlive(own, processes)) {
-      const reason = e instanceof Error ? e.message : String(e)
-      throw new Error(`Could not stop marimo on port ${port}: ${reason}. Close its terminal yourself.`)
+    throw refuse(e)
+  }
+  if (running) {
+    try {
+      await deps.orca.host.call('terminal.close', { terminalId: own.terminalId })
+    } catch (e) {
+      // The user may have closed the terminal meanwhile: then the server is gone and we clean up. If it
+      // still runs, the host refused: keep the record and token so the server is not lost.
+      if (await alive()) throw refuse(e)
     }
   }
   // A later Open must start afresh, not wait for the server just stopped.

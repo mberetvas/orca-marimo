@@ -4,7 +4,8 @@ import { atom, Box, Button, Callout, Input, plugin, read, Row, Select, set, Spin
 import { notebookNameError } from '../core/library'
 import type { NotebookInfo } from '../protocol'
 import { LONG_REQUEST_MS } from '../protocol'
-import { selectedNotebook } from './nav'
+import { activeTab, selectedNotebook } from './nav'
+import { loadPackages } from './packages'
 import { isPlanPreparing, requestPlan } from './plan'
 import { errorMessage } from './query'
 import { loadRunning } from './running'
@@ -65,6 +66,7 @@ async function createNotebook(onChanged: () => void): Promise<void> {
     const r = await plugin.request('library.new', { name }, { timeoutMs: LONG_REQUEST_MS })
     set(form, { ...read(form), name: '', creating: null })
     set(selectedNotebook, r.path)
+    if (read(activeTab) === 'packages') void loadPackages() // switched over while marimo started: scan the new file
     onChanged()
     void loadRunning() // the Running tab lists the server just started
   } catch (e) {

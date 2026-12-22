@@ -323,3 +323,104 @@ test('committing an env-create plan drops the undo snapshot and undo files, and 
   assert.deepEqual(host.data().storage.projectEnvs, { p1: 'data' })
   await worker.deactivate()
 })
+
+const DATA_FREEZE = joinCommand(['uv', 'pip', 'freeze', '--no-config', '-p', DATA.path])
+const BEFORE_A = 'marimo==0.25.2\npolars==1.0.0\n'
+const AFTER_A = 'marimo==0.26.0\npolars==1.0.0\n'
+const AFTER_B = 'marimo==0.26.0\npolars==1.2.0\n'
+
+/** An env whose freeze the test changes, with upgrades and undos run through `prepareEnvForPlan`. */
+async function undoEnv(storage: Record<string, unknown> = {}) {
+  const commands = { [DATA_FREEZE]: ok(BEFORE_A) }
+  const s = await setup({ storage: { envs: [DATA], ...storage }, files: { [`${DATA.path}/pyvenv.cfg`]: '' }, commands })
+  let clock = 100
+  s.deps.now = () => ++clock
+  const run = async (plan: Partial<CommandPlan> & Pick<CommandPlan, 'kind'>) =>
+    (await prepareEnvForPlan(s.deps, { id: 'p', title: 't', commands: [], warnings: [], envId: 'data', ...plan })).commit()
+  return {
+    ...s,
+    /** Confirms an upgrade, then leaves the env at `after` (unchanged when the command failed). */
+    async upgrade(after?: string) {
+      await run({ kind: 'upgrade' })
+      if (after !== undefined) commands[DATA_FREEZE] = ok(after)
+    },
+    set(freeze: string) {
+      commands[DATA_FREEZE] = ok(freeze)
+    },
+    /** Plans an undo, returns the text it would install; with `after`, runs it too. */
+    async undo(after?: string) {
+      const { file, drops } = await writeUndoFile(s.deps, DATA)
+      const text = await s.deps.fs.readText(file)
+      if (after !== undefined) {
+        await run({ kind: 'undo', ...(drops === undefined ? {} : { undoDrops: drops }) })
+        commands[DATA_FREEZE] = ok(after)
+      }
+      return text
+    }
+  }
+}
+
+test('undo after one successful upgrade goes back before it, and stays there', async () => {
+  const e = await undoEnv()
+  await e.upgrade(AFTER_A)
+  assert.equal(await e.undo(BEFORE_A), BEFORE_A)
+  assert.equal(await e.undo(), BEFORE_A, 'a second Undo has nothing further back: the same versions again')
+  await e.worker.deactivate()
+})
+
+test('a failed upgrade, or a pin of the installed version, does not cost the previous undo point', async () => {
+  const e = await undoEnv()
+  await e.upgrade(AFTER_A)
+  await e.upgrade()
+  assert.equal(await e.undo(), BEFORE_A)
+  await e.upgrade()
+  await e.upgrade()
+  assert.equal(await e.undo(), BEFORE_A, 'repeated failures keep it too')
+  // A package added between two failures changes the freeze but no version.
+  e.set(`${AFTER_A}requests==2.0.0\n`)
+  await e.upgrade()
+  assert.equal(await e.undo(), BEFORE_A)
+  await e.worker.deactivate()
+})
+
+test('undo after two upgrades goes back one step; a second Undo goes back one more, never forward', async () => {
+  const e = await undoEnv()
+  await e.upgrade(AFTER_A)
+  await e.upgrade(AFTER_B)
+  assert.equal(await e.undo(AFTER_A), AFTER_A)
+  assert.equal(await e.undo(BEFORE_A), BEFORE_A)
+  assert.equal(await e.undo(), BEFORE_A, 'the undone upgrades are not offered again')
+  await e.worker.deactivate()
+})
+
+test('planning an undo without running it drops nothing', async () => {
+  const e = await undoEnv()
+  await e.upgrade(AFTER_A)
+  await e.upgrade()
+  await e.undo()
+  e.set(AFTER_B)
+  assert.equal(await e.undo(), AFTER_A, 'the newer snapshot is still there')
+  await e.worker.deactivate()
+})
+
+test('undo falls back to the newest snapshot when the env cannot be frozen', async () => {
+  const e = await undoEnv({ 'snapshot:data': { at: 2, freeze: AFTER_A, previous: { at: 1, freeze: BEFORE_A } } })
+  e.deps.run.run = async () => ({ code: 2, stdout: '', stderr: 'broken\n' })
+  assert.equal(await e.undo(), AFTER_A)
+  await e.worker.deactivate()
+})
+
+test('the old single-snapshot shape is still read, and forgetting the env removes both snapshots and their files', async () => {
+  const e = await undoEnv({ 'snapshot:data': { at: 7, freeze: BEFORE_A } })
+  assert.deepEqual(await loadSnapshot(e.deps, 'data'), { at: 7, freeze: BEFORE_A })
+  e.set(AFTER_A)
+  await e.upgrade(AFTER_B)
+  await e.undo()
+  e.set(AFTER_A)
+  assert.equal(await e.undo(), BEFORE_A)
+  await forgetEnvState(e.deps, 'data')
+  assert.equal(e.host.data().storage['snapshot:data'], undefined)
+  assert.deepEqual(await e.deps.fs.listDir(SNAPSHOT_DIR), [])
+  await assert.rejects(writeUndoFile(e.deps, DATA), code('no_snapshot'))
+  await e.worker.deactivate()
+})

@@ -66,9 +66,45 @@ class ScanImportsTest(unittest.TestCase):
         self.assertEqual(self.scan(nb)["missing"], [])
 
     def test_sibling_folder_is_local(self):
-        os.makedirs(os.path.join(self.dir, "helpers"))
+        self.write("helpers/thing.py", "")
         nb = self.write("nb.py", "import helpers.thing\n")
         self.assertEqual(self.scan(nb)["missing"], [])
+
+    def test_sibling_package_and_nested_namespace_folders_are_local(self):
+        self.write("regular/__init__.py", "")
+        self.write("space/a/b/c.py", "")
+        nb = self.write("nb.py", "import regular\nimport space.a.b.c\n")
+        self.assertEqual(self.scan(nb)["missing"], [])
+
+    def test_sibling_folder_without_code_does_not_hide_a_missing_package(self):
+        os.makedirs(os.path.join(self.dir, "empty"))
+        self.write("data/rows.csv", "a\n")
+        self.write("cached/__pycache__/x.cpython-312.pyc", "")
+        self.write("hidden/.venv/x.py", "")
+        self.write("deep/a/b/c/d/x.py", "")
+        names = ["cached", "data", "deep", "empty", "hidden"]
+        nb = self.write("nb.py", "".join("import %s\n" % n for n in names))
+        self.assertEqual(sorted(r["module"] for r in self.scan(nb)["missing"]), names)
+
+    def test_type_checking_imports_are_optional(self):
+        nb = self.write(
+            "nb.py",
+            "from typing import TYPE_CHECKING\nimport typing\nimport typing as t\n"
+            "if TYPE_CHECKING:\n    import aaa\n"
+            "if typing.TYPE_CHECKING:\n    import bbb\n"
+            "def cell():\n    if t.TYPE_CHECKING:\n        from ccc import X\n",
+        )
+        rows = {r["module"]: r["optional"] for r in self.scan(nb)["missing"]}
+        self.assertEqual(rows, {"aaa": True, "bbb": True, "ccc": True})
+
+    def test_type_checking_else_branch_and_runtime_import_are_not_optional(self):
+        nb = self.write(
+            "nb.py",
+            "if TYPE_CHECKING:\n    import aaa\nelse:\n    import bbb\nimport aaa\n"
+            "if other.TYPE_CHECKING:\n    import ccc\n",
+        )
+        rows = {r["module"]: r["optional"] for r in self.scan(nb)["missing"]}
+        self.assertEqual(rows, {"aaa": False, "bbb": False, "ccc": False})
 
     def test_import_guarded_by_import_error_is_optional(self):
         nb = self.write("nb.py", "try:\n    import orjson\nexcept ImportError:\n    pass\n")

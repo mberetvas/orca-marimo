@@ -46,3 +46,25 @@ test('scan skips an unreadable file and keeps going', async () => {
   deps.fs.readText = (p, max) => (p === '/w/a.py' ? Promise.reject(new Error('EACCES')) : readText(p, max))
   assert.deepEqual(await findNotebooks(deps.fs, '/w'), ['/w/b.py'])
 })
+
+test('scan never lists installed packages: virtualenvs by pyvenv.cfg, and site-packages anywhere', async () => {
+  const deps = fakeDeps({
+    files: {
+      '/w/venv/pyvenv.cfg': '',
+      '/w/venv/lib/python3.12/site-packages/marimo/_tutorials/intro.py': NB,
+      '/w/sub/my-env/pyvenv.cfg': '',
+      '/w/sub/my-env/bin/tool.py': NB,
+      '/w/conda/lib/python3.12/site-packages/t.py': NB,
+      '/w/deb/dist-packages/t.py': NB,
+      '/w/env/a.py': NB
+    }
+  })
+  assert.deepEqual(await findNotebooks(deps.fs, '/w'), ['/w/env/a.py'])
+})
+
+test('scan still walks a root that is itself a virtualenv', async () => {
+  const deps = fakeDeps({
+    files: { '/w/pyvenv.cfg': '', '/w/a.py': NB, '/w/lib/python3.12/site-packages/t.py': NB }
+  })
+  assert.deepEqual(await findNotebooks(deps.fs, '/w'), ['/w/a.py'])
+})

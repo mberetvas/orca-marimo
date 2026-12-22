@@ -78,7 +78,8 @@ const pypiOf = (m: MissingPackage) => {
 
 async function install(m: MissingPackage): Promise<void> {
   const state = missingQuery.read()
-  if (state.key === null || state.data.envId === null) return
+  // The rows belong to the scanned notebook: nothing is installed for them once another one is selected.
+  if (state.key === null || state.key !== read(selectedNotebook) || state.data.envId === null) return
   set(actionError, null)
   const packages = [typed(m)]
   try {
@@ -153,9 +154,12 @@ function MissingRow(props: { m: MissingPackage; locked: boolean }) {
 
 export function MissingSection(props: { onRescan: () => void }) {
   const state = missingQuery.read()
-  const { envId, mode, missing } = state.data
   const notebook = read(selectedNotebook)
-  const error = read(actionError)
+  // A result of another notebook's scan is never shown under this one's name.
+  const current = state.key === notebook
+  const { envId, mode, missing } = current ? state.data : EMPTY_MISSING
+  const scanError = current ? state.error : null
+  const error = current ? read(actionError) : null
   // A sandbox installs into the notebook's own script, so no env lock applies to it.
   const locked = mode === 'env' && envId !== null && isEnvLocked(envId)
   if (notebook === null) {
@@ -191,10 +195,15 @@ export function MissingSection(props: { onRescan: () => void }) {
           onPress={props.onRescan}
         />
       </Row>
-      {state.error !== null ? <Callout tone="danger">{state.error}</Callout> : null}
+      {scanError !== null ? <Callout tone="danger">{scanError}</Callout> : null}
       {error !== null ? <Callout tone="danger">{error}</Callout> : null}
-      {state.loading && missing.length === 0 && state.error === null ? (
+      {state.loading && missing.length === 0 && scanError === null ? (
         <Skeleton shape="text" lines={3} label="Scanning imports" />
+      ) : null}
+      {!current && !state.loading ? (
+        <Text muted size="xs">
+          Not scanned yet: press Rescan.
+        </Text>
       ) : null}
       {locked ? (
         <Stack gap="xs">
@@ -213,7 +222,7 @@ export function MissingSection(props: { onRescan: () => void }) {
       {missing.map((m) => (
         <MissingRow key={m.module} m={m} locked={locked} />
       ))}
-      {!state.loading && state.error === null && state.key === notebook && missing.length === 0 ? (
+      {!state.loading && scanError === null && current && missing.length === 0 ? (
         <Text muted size="xs">
           Nothing is missing: every import resolves in this env.
         </Text>

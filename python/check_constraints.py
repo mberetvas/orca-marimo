@@ -13,7 +13,8 @@ package, and tests the new version against their specifiers. Prints one JSON obj
 script cannot evaluate (`===`, a URL reference, an odd marker or version). Names compare the PEP 503
 way (case and `-`/`_`/`.` alike). A requirement with an `extra ==` marker is skipped: whether that
 extra is installed is not recorded. Other markers (`python_version < "3.11"`, `sys_platform ==
-"win32"`) are evaluated for the running interpreter.
+"win32"`) are evaluated for the running interpreter: as versions when both sides read as versions, as
+strings otherwise.
 
 Standard library only, Python 3.10+. Exits 0 on success; exits 1 with a message on stderr for an
 argument that is not `<name>==<version>`.
@@ -183,7 +184,15 @@ def violated(requires, version):
 TOKEN_RE = re.compile(
     r"""\s*(?:(?P<open>\()|(?P<close>\))|(?P<str>"[^"]*"|'[^']*')|(?P<op>===|==|!=|<=|>=|~=|<|>)|(?P<word>[A-Za-z_][A-Za-z0-9_.]*))"""
 )
-VERSION_VARS = ("python_version", "python_full_version")
+
+
+def implementation_version():
+    """`sys.implementation.version` as PEP 508 writes it: `3.13.0`, `3.14.0rc1`."""
+    info = sys.implementation.version
+    version = "%d.%d.%d" % (info[0], info[1], info[2])
+    if info.releaselevel != "final":
+        version += info.releaselevel[0] + str(info.serial)
+    return version
 
 
 def marker_env():
@@ -199,6 +208,7 @@ def marker_env():
         "platform_version": platform.version(),
         "platform_python_implementation": platform.python_implementation(),
         "implementation_name": sys.implementation.name,
+        "implementation_version": implementation_version(),
     }
 
 
@@ -235,36 +245,39 @@ class MarkerParser:
         return kind == "word" and value == word
 
     def parse(self):
-        value = self.parse_or()
+        value = self.parse_or(True)
         if self.i != len(self.tokens):
             raise ValueError("trailing marker tokens")
         return value
 
-    def parse_or(self):
-        value = self.parse_and()
+    # `live` is False on the right of an `and` / `or` the left side has already decided: that part is
+    # still parsed, but not evaluated, so it cannot fail the marker.
+
+    def parse_or(self, live):
+        value = self.parse_and(live)
         while self.is_word("or"):
             self.take()
-            right = self.parse_and()
+            right = self.parse_and(live and not value)
             value = value or right
         return value
 
-    def parse_and(self):
-        value = self.parse_atom()
+    def parse_and(self, live):
+        value = self.parse_atom(live)
         while self.is_word("and"):
             self.take()
-            right = self.parse_atom()
+            right = self.parse_atom(live and value)
             value = value and right
         return value
 
-    def parse_atom(self):
+    def parse_atom(self, live):
         kind, _ = self.peek()
         if kind == "open":
             self.take()
-            value = self.parse_or()
+            value = self.parse_or(live)
             if self.take()[0] != "close":
                 raise ValueError("missing )")
             return value
-        left = self.operand()
+        left = self.operand(live)
         kind, op = self.take()
         if kind == "word" and op == "not":
             kind, op = self.take()
@@ -275,38 +288,37 @@ class MarkerParser:
             pass
         elif kind != "op":
             raise ValueError("expected an operator")
-        right = self.operand()
-        return self.compare(left, op, right)
+        right = self.operand(live)
+        return self.compare(left, op, right) if live else False
 
-    def operand(self):
+    def operand(self, live):
         kind, value = self.take()
         if kind == "str":
-            return ("str", value[1:-1], None)
+            return value[1:-1]
         if kind == "word":
-            if value not in self.env:
+            if live and value not in self.env:
                 raise ValueError("unknown marker variable " + value)
-            return ("var", self.env[value], value)
+            return self.env.get(value, "")
         raise ValueError("expected a value")
 
     def compare(self, left, op, right):
-        names = (left[2], right[2])
-        if op in ("in", "not in"):
-            found = left[1] in right[1]
-            return found if op == "in" else not found
-        if any(n in VERSION_VARS for n in names):
-            a, b = parse_version(left[1]), parse_version(right[1])
-            if op == "~=":  # evaluated only when asked: `~= "3"` is not a valid compatible release
-                return check_specifier("~=", right[1], a)
-            c = compare(a, b)
-            return {
-                "==": c == 0, "!=": c != 0, "<": c < 0, "<=": c <= 0, ">": c > 0, ">=": c >= 0,
-                "===": left[1] == right[1],
-            }[op]
-        if op == "==" or op == "===":
-            return left[1] == right[1]
-        if op == "!=":
-            return left[1] != right[1]
-        raise ValueError("cannot order strings with " + op)
+        """PEP 508: a version comparison when both sides read as versions, else Python's on strings."""
+        if op == "in":
+            return left in right
+        if op == "not in":
+            return left not in right
+        if op == "===":
+            return left == right
+        if op == "~=":  # no string meaning: raises when either side is not a suitable version
+            return check_specifier(op, right, parse_version(left))
+        try:
+            return check_specifier(op, right, parse_version(left))
+        except ValueError:
+            strings = {
+                "==": left == right, "!=": left != right, "<": left < right,
+                "<=": left <= right, ">": left > right, ">=": left >= right,
+            }
+            return strings[op]
 
 
 def marker_applies(marker, env):

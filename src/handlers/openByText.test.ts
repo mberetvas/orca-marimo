@@ -14,7 +14,7 @@ const fixture = await nodeFs.readText(
   fileURLToPath(new URL('../../test/fixtures/marimo-headless-start.txt', import.meta.url))
 )
 const MARIMO_LINES = fixture.replaceAll('2799', '2718').replaceAll('spiketoken123', 'tok').split('\n')
-const URL_2718 = 'http://localhost:2718/?access_token=tok'
+const URL_2718 = 'http://127.0.0.1:2718/?access_token=tok'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const ok: RunResult = { code: 0, stdout: '{"ok":true}', stderr: '' }
 const OTHER = `${NB}\n# a different notebook\n`
@@ -100,6 +100,14 @@ test('openByText with one match reuses a running server of that notebook', async
   const out = await worker.request('notebook.openByText', { hash: textHash(NB) })
   assert.deepEqual(out, { opened: '/w/a.py', skipped: 0, truncated: false })
   assert.deepEqual(host.callsOf('terminal.create'), [])
+  await worker.deactivate()
+})
+
+test('openByText matches a notebook over 1 MiB by the hash of its whole text', async () => {
+  const large = `${NB}${'# padding\n'.repeat(120_000)}`
+  const { worker } = await mount({ '/w/a.py': large, '/w/b.py': `${large}# b\n` })
+  const out = await worker.request('notebook.openByText', { hash: textHash(large) })
+  assert.deepEqual(out, { opened: '/w/a.py', skipped: 0, truncated: false })
   await worker.deactivate()
 })
 

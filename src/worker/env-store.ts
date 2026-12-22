@@ -15,7 +15,10 @@ const KEY = 'envs'
 const PROJECT_KEY = 'projectEnvs'
 const snapshotKey = (envId: string) => `snapshot:${envId}`
 
-/** The env as it was before its last upgrade: the `uv pip freeze` text and when it was taken. */
+/**
+ * The env as it was before an upgrade: the `uv pip freeze` text and when it was taken. The newest two are
+ * kept: an upgrade may fail in its terminal unnoticed, and its snapshot must not cost the one before it.
+ */
 export interface Snapshot {
   at: number
   freeze: string
@@ -134,12 +137,37 @@ const undoFileName = (envId: string, at: number) => `${envId}-${at}.txt`
 const isUndoFileFor = (envId: string, name: string) =>
   name.startsWith(`${envId}-`) && /^\d+\.txt$/.test(name.slice(envId.length + 1))
 
-export async function loadSnapshot(deps: Deps, envId: string): Promise<Snapshot | null> {
-  const v = await deps.orca.storage.get(snapshotKey(envId))
+function asSnapshot(v: JsonValue | undefined): Snapshot | null {
   if (v && typeof v === 'object' && !Array.isArray(v) && typeof v.at === 'number' && typeof v.freeze === 'string') {
     return { at: v.at, freeze: v.freeze }
   }
   return null
+}
+
+/** The env's undo snapshots, newest first. Stored as the newest one, with the one before it under `previous`. */
+async function loadSnapshots(deps: Deps, envId: string): Promise<Snapshot[]> {
+  const v = await deps.orca.storage.get(snapshotKey(envId))
+  const newest = asSnapshot(v)
+  if (newest === null) return []
+  const previous = asSnapshot((v as { previous?: JsonValue }).previous)
+  return previous === null ? [newest] : [newest, previous]
+}
+
+async function storeSnapshots(deps: Deps, envId: string, newest: Snapshot, previous: Snapshot | undefined): Promise<void> {
+  const value = previous === undefined ? newest : { ...newest, previous }
+  await deps.orca.storage.set(snapshotKey(envId), value as unknown as JsonValue)
+}
+
+export async function loadSnapshot(deps: Deps, envId: string): Promise<Snapshot | null> {
+  return (await loadSnapshots(deps, envId))[0] ?? null
+}
+
+const freezeLines = (freeze: string) => freeze.split('\n').map((l) => l.trim()).filter((l) => l !== '')
+
+/** Whether installing `snapshot` would change an env whose freeze is `current` (added packages stay either way). */
+function restores(snapshot: Snapshot, current: string): boolean {
+  const have = new Set(freezeLines(current))
+  return freezeLines(snapshot.freeze).some((l) => !have.has(l))
 }
 
 /**
@@ -162,19 +190,54 @@ export async function captureSnapshot(deps: Deps, envId: string | undefined): Pr
   return { envId: env.id, snapshot: { at: deps.now(), freeze } }
 }
 
+/**
+ * Stores `snapshot` as the newest undo point. The one it replaces is kept behind it only when installing it
+ * would change the env as it is now; otherwise (the last upgrade failed, or changed no version) the older
+ * one stays.
+ */
 export async function saveSnapshot(deps: Deps, envId: string, snapshot: Snapshot): Promise<void> {
-  await deps.orca.storage.set(snapshotKey(envId), snapshot as unknown as JsonValue)
+  const [newest, previous] = await loadSnapshots(deps, envId)
+  const kept = newest !== undefined && restores(newest, snapshot.freeze) ? newest : previous
+  await storeSnapshots(deps, envId, snapshot, kept)
 }
 
-/** Materializes an env's stored undo snapshot to a `0o600` requirements file under `snapshotDir`. */
-export async function writeUndoFile(deps: Deps, env: EnvRecord): Promise<{ file: string; snapshot: Snapshot }> {
-  const snapshot = await loadSnapshot(deps, env.id)
-  if (snapshot === null) throw pluginError('no_snapshot', `There is no update to undo in ${env.name}.`)
+/** After an undo to the older snapshot: forgets the newer one, so a further undo cannot redo that update. */
+async function dropNewestSnapshot(deps: Deps, envId: string, at: number): Promise<void> {
+  const [newest, previous] = await loadSnapshots(deps, envId)
+  if (newest?.at === at && previous !== undefined) await storeSnapshots(deps, envId, previous, undefined)
+}
+
+/**
+ * The snapshot an undo goes back to: the newest one that would change the env, else the newest. `drops` is the
+ * `at` of a newer snapshot it passed over.
+ */
+async function undoTarget(deps: Deps, env: EnvRecord): Promise<{ snapshot: Snapshot; drops?: number }> {
+  const [newest, previous] = await loadSnapshots(deps, env.id)
+  if (newest === undefined) throw pluginError('no_snapshot', `There is no update to undo in ${env.name}.`)
+  if (previous === undefined) return { snapshot: newest }
+  let current: string
+  try {
+    current = await freezeEnv(deps, env.path)
+  } catch {
+    // The env cannot be read (it may be what needs undoing): offer the newest.
+    return { snapshot: newest }
+  }
+  return !restores(newest, current) && restores(previous, current)
+    ? { snapshot: previous, drops: newest.at }
+    : { snapshot: newest }
+}
+
+/** Materializes an env's undo snapshot (see `undoTarget`) to a `0o600` requirements file under `snapshotDir`. */
+export async function writeUndoFile(
+  deps: Deps,
+  env: EnvRecord
+): Promise<{ file: string; snapshot: Snapshot; drops?: number }> {
+  const target = await undoTarget(deps, env)
   const dir = defaultPaths(deps.home).snapshotDir
-  const file = `${dir}/${undoFileName(env.id, snapshot.at)}`
+  const file = `${dir}/${undoFileName(env.id, target.snapshot.at)}`
   await deps.fs.mkdirp(dir, 0o700)
-  await deps.fs.writeText(file, snapshot.freeze, 0o600)
-  return { file, snapshot }
+  await deps.fs.writeText(file, target.snapshot.freeze, 0o600)
+  return { file, ...target }
 }
 
 /** Best effort: an undo file that cannot be listed or removed is only clutter, so it never blocks forgetting. */
@@ -341,6 +404,9 @@ export async function prepareEnvForPlan(deps: Deps, plan: CommandPlan): Promise<
   return {
     commit: async () => {
       if (taken) await saveSnapshot(deps, taken.envId, taken.snapshot)
+      if (plan.kind === 'undo' && plan.envId !== undefined && plan.undoDrops !== undefined) {
+        await dropNewestSnapshot(deps, plan.envId, plan.undoDrops)
+      }
       // No completion hook exists, so the env is recorded as the terminal starts.
       if (plan.kind === 'env-create' && plan.record) {
         await upsertEnv(deps, plan.record)

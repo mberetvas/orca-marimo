@@ -569,6 +569,22 @@ test('updates.planUndo writes the snapshot to a private file and plans uv pip in
   await worker.deactivate()
 })
 
+test('updates.planUndo passes over a newest snapshot that matches the env (the last update changed nothing)', async () => {
+  const before = 'marimo==0.25.2\n'
+  const current = 'marimo==0.26.0\n'
+  const { host, worker, deps } = await mount({
+    storage: { 'snapshot:default': { at: 2, freeze: current, previous: { at: 1, freeze: before } } },
+    commands: { [uv('freeze', '--no-config', '-p', ENV)]: ok(current) }
+  })
+  const plan = (await worker.request('updates.planUndo', { envId: 'default' })) as CommandPlan
+  assert.deepEqual(plan.commands, [uv('install', '--no-config', '-p', ENV, '-r', `${SNAPSHOT_DIR}/default-1.txt`)])
+  assert.equal(plan.undoDrops, 2)
+  assert.ok(plan.warnings[0].includes(new Date(1).toISOString()), plan.warnings[0])
+  assert.equal(await deps.fs.readText(`${SNAPSHOT_DIR}/default-1.txt`), before)
+  assert.deepEqual(host.data().storage[`plans:${plan.id}`], plan)
+  await worker.deactivate()
+})
+
 test('updates.planUndo on a locked env rejects env_locked before writing the file', async () => {
   const { worker, deps } = await mount({
     storage: { envs: [EXISTING], 'snapshot:existing:ab': { at: 1, freeze: 'a==1\n' } }

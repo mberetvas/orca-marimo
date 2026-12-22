@@ -16,8 +16,8 @@ const fixture = await nodeFs.readText(
 )
 // The real marimo output, moved to the port and token the fake deps hand out.
 const MARIMO_LINES = fixture.replaceAll('2799', '2718').replaceAll('spiketoken123', 'tok').split('\n')
-const URL_2718 = 'http://localhost:2718/?access_token=tok'
-const PLAIN_2718 = 'http://localhost:2718/'
+const URL_2718 = 'http://127.0.0.1:2718/?access_token=tok'
+const PLAIN_2718 = 'http://127.0.0.1:2718/'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const TOKEN_FILE = '/home/u/.orca-marimo/run/2718.token'
 const INLINE = `# /// script\n# dependencies = ["numpy"]\n# ///\n${NB}`
@@ -150,7 +150,7 @@ const RUNNING = {
 // A fresh start while 2718 is held by a record: marimo gets port 2719.
 const ON_2719 = {
   lines: MARIMO_LINES.map((l) => l.replaceAll('2718', '2719')),
-  tab: { [tabCommand('/orca/bin/orca', 'path:/w', 'http://localhost:2719/?access_token=tok')]: ok }
+  tab: { [tabCommand('/orca/bin/orca', 'path:/w', 'http://127.0.0.1:2719/?access_token=tok')]: ok }
 }
 
 test('open twice: the second open reuses the running server, one terminal.create and one tab per open', async () => {
@@ -278,7 +278,7 @@ test('orca tab create gets a 60 s timeout (it measured ~30 s, the default would 
 test('the next free port is used when a runtime already holds 2718', async () => {
   const taken = { port: 2718, notebook: '/w/b.py', terminalId: 'tx', workspaceId: 'w1', tokenFile: '/x', url: 'u', startedAt: 1 }
   const lines = MARIMO_LINES.map((l) => l.replaceAll('2718', '2719'))
-  const url = 'http://localhost:2719/?access_token=tok'
+  const url = 'http://127.0.0.1:2719/?access_token=tok'
   const { host, worker } = await mount({
     storage: { runtimes: { '2718': taken } },
     lines,
@@ -347,7 +347,7 @@ test('without an orca binary the tab command runs in a terminal of the notebook 
   assert.equal(calls[1].workspaceId, 'w1')
   assert.equal(
     calls[1].command,
-    `'orca' 'tab' 'create' --url 'http://localhost:2718/?access_token='"$(cat '${TOKEN_FILE}')" '--worktree' 'path:/w' '--json' >/dev/null`
+    `'orca' 'tab' 'create' --url 'http://127.0.0.1:2718/?access_token='"$(cat '${TOKEN_FILE}')" '--worktree' 'path:/w' '--json' >/dev/null`
   )
   await worker.deactivate()
 })
@@ -362,7 +362,7 @@ test('without an orca binary the tab command reads the token from its file: no t
   const command = calls[1].command
   assert.ok(!command.includes('access_token=tok'), command)
   const one = (sel: string) =>
-    `'orca' 'tab' 'create' --url 'http://localhost:2718/?access_token='"$(cat '${TOKEN_FILE}')" '--worktree' '${sel}' '--json' >/dev/null`
+    `'orca' 'tab' 'create' --url 'http://127.0.0.1:2718/?access_token='"$(cat '${TOKEN_FILE}')" '--worktree' '${sel}' '--json' >/dev/null`
   assert.equal(command, `${one('folder:f1')} || ${one('active')}`)
   await worker.deactivate()
 })
@@ -498,7 +498,7 @@ function terminals(ready: () => boolean) {
   }
 }
 
-const tabFor = (port: number) => tabCommand('/orca/bin/orca', 'path:/w', `http://localhost:${port}/?access_token=tok`)
+const tabFor = (port: number) => tabCommand('/orca/bin/orca', 'path:/w', `http://127.0.0.1:${port}/?access_token=tok`)
 
 async function mountTerminals(ready: () => boolean, commands: Record<string, RunResult> = {}, files: Record<string, string> = {}) {
   const term = terminals(ready)

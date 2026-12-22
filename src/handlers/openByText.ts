@@ -6,8 +6,6 @@ import type { Deps } from '../worker/deps'
 import { openNotebook } from '../worker/runtime-manager'
 import { listNotebooks } from './notebooks'
 
-const MAX_FILE_BYTES = 1024 * 1024
-
 export function registerOpenByTextHandlers(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('notebook.openByText', async ({ hash }) => {
     // `truncated`: some folder held more notebooks than the listing reads, so a miss may not be final.
@@ -23,7 +21,8 @@ export function registerOpenByTextHandlers(orca: OrcaWorkerApi, deps: Deps): voi
         continue
       }
       try {
-        if (textHash(await deps.fs.readText(path, MAX_FILE_BYTES)) === hash) candidates.push(path)
+        // The whole file: the editor hashes all the text it holds. Only one is in memory at a time.
+        if (textHash(await deps.fs.readText(path)) === hash) candidates.push(path)
       } catch {
         skipped++
       }

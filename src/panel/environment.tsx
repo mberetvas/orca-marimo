@@ -89,6 +89,12 @@ export function isEnvLocked(envId: string): boolean {
   return env !== undefined && !canModify(env)
 }
 
+/** True when a loaded list (never empty: it holds the default env) no longer has the env. */
+export function isEnvGone(envId: string): boolean {
+  const { envs } = envsQuery.read().data
+  return envs.length > 0 && !envs.some((e) => e.id === envId)
+}
+
 /** Back to the start values for the create inputs, after a create plan was confirmed. */
 export function resetCreateForm(): void {
   const { name, python, packages } = FORM_START

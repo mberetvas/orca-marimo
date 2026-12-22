@@ -24,6 +24,35 @@ export interface Deps {
   orcaBin(): Promise<string | null>
 }
 
+/** Every address `localhost` or a wildcard listener can take a port on. */
+const PROBE_HOSTS = ['127.0.0.1', '::1', '0.0.0.0', '::']
+/** Listen errors that say the machine has no such address or family, not that the port is taken. */
+const NO_SUCH_ADDRESS = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EPROTONOSUPPORT', 'EINVAL'])
+
+/** Listens on `host:port` and closes again: null when that worked, else the error code. */
+export type TryListen = (port: number, host: string) => Promise<string | null>
+
+const tryListen: TryListen = (port, host) =>
+  new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', (e) => resolve(e.code ?? 'UNKNOWN'))
+    // `ipv6Only`: `::` then answers for IPv6 alone, and `0.0.0.0` has its own turn.
+    server.listen({ port, host, ipv6Only: host.includes(':') }, () => server.close(() => resolve(null)))
+  })
+
+/**
+ * Whether no address holds `port`. A browser may resolve `localhost` to `::1`, so a port another program
+ * holds there (or on a wildcard) must count as busy, or it would get the access token. The addresses are
+ * tried one after the other: at once, the probe's own listeners would collide.
+ */
+export async function isPortFree(port: number, listen: TryListen = tryListen): Promise<boolean> {
+  for (const host of PROBE_HOSTS) {
+    const code = await listen(port, host)
+    if (code !== null && !NO_SUCH_ADDRESS.has(code)) return false
+  }
+  return true
+}
+
 export function makeDeps(orca: OrcaWorkerApi, pluginDir: string): Deps {
   const home = homedir()
   return {
@@ -36,12 +65,7 @@ export function makeDeps(orca: OrcaWorkerApi, pluginDir: string): Deps {
     platform: process.platform,
     pluginDir,
     randomToken: () => randomBytes(24).toString('hex'),
-    isPortFree: (port) =>
-      new Promise((resolve) => {
-        const server = createServer()
-        server.once('error', () => resolve(false))
-        server.listen(port, '127.0.0.1', () => server.close(() => resolve(true)))
-      }),
+    isPortFree: (port) => isPortFree(port),
     orcaBin: cacheHit(() =>
       resolveOrcaBin({
         exists: nodeFs.exists,

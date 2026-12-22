@@ -59,6 +59,8 @@ export interface CommandPlan {
     | 'repo-add'
     | 'git-init'
     | 'copy'
+  /** An `undo` plan that goes back past the newest undo snapshot: its `at`, dropped when the plan runs. */
+  undoDrops?: number
   /** A `copy` plan: the file to copy and where it goes; the runner copies it itself, no terminal. */
   copy?: { src: string; dest: string }
 }

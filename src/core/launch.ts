@@ -41,12 +41,14 @@ export function buildLaunchCommand(args: {
   ])
 }
 
-const URL_AT = /(https?:\/\/(?:localhost|127\.0\.0\.1):(\d+))(\S*)/
+const URL_AT = /(https?):\/\/(?:localhost|127\.0\.0\.1):(\d+)(\S*)/
 const TOKEN_PARAM = 'access_token='
 
 /**
- * The URL marimo printed, with the access token, in canonical form: `http://localhost:<port>/?access_token=<token>`
- * (marimo prints no `/` before the `?`; the slash is the form a browser sends anyway). Only a line holding `URL:` counts: terminal
+ * The URL marimo printed, with the access token, in canonical form: `http://127.0.0.1:<port>/?access_token=<token>`
+ * (marimo prints no `/` before the `?`; the slash is the form a browser sends anyway). It prints `localhost`,
+ * which a browser may resolve to `::1`, where marimo does not listen and another program could: the token only
+ * goes to `127.0.0.1`. Only a line holding `URL:` counts: terminal
  * output also holds the user's shell banner. A terminal wraps a long line, so a token cut short at
  * the end of a line is completed from the known token. Only a URL on `port`, the port the plugin
  * chose, counts: a stray URL from another local server, a port cut short by a narrow terminal and a
@@ -58,7 +60,7 @@ export function parseMarimoUrl(lines: string[], token: string, port: number): st
     const found = URL_AT.exec(line)
     if (!found || found[2] !== String(port)) continue
     const rest = found[3]
-    const url = found[1] + (rest.startsWith('/') ? rest : `/${rest}`)
+    const url = `${found[1]}://127.0.0.1:${found[2]}` + (rest.startsWith('/') ? rest : `/${rest}`)
     const at = url.indexOf(TOKEN_PARAM)
     if (at === -1) return `${url}${url.includes('?') ? '&' : '?'}${TOKEN_PARAM}${token}`
     const given = url.slice(at + TOKEN_PARAM.length).split('&')[0]
