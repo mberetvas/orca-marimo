@@ -3,6 +3,7 @@ import { normalizePackageName } from '../core/envs'
 import type { CommandPlan, OutdatedRow } from '../protocol'
 import { LONG_REQUEST_MS } from '../protocol'
 import { shortPath } from './paths'
+import { isPlanPreparing } from './plan'
 import { createQuery } from './query'
 
 interface UpdatesData {
@@ -48,6 +49,7 @@ export const outdatedFor = (envId: string): OutdatedRow[] => updatesQuery.readFo
 export function renderUpdatesSection(
   envId: string,
   locked: boolean,
+  waiting: boolean,
   error: OrcaNode,
   requestPlan: (ask: () => Promise<CommandPlan>) => void
 ) {
@@ -59,6 +61,7 @@ export function renderUpdatesSection(
   // Updating a held-back package would break the installed package that forbids it: "Update all" skips those.
   const heldBack = outdated.filter((o) => o.heldBackBy !== null)
   const updatable = outdated.filter((o) => o.heldBackBy === null)
+  const cannotPlan = locked || waiting || isPlanPreparing()
   const plan = (names: string[]) =>
     requestPlan(() => plugin.request('updates.planUpgrade', { envId, names }, { timeoutMs: LONG_REQUEST_MS }))
   return (
@@ -76,7 +79,7 @@ export function renderUpdatesSection(
           tooltip="Check for updates"
           variant="ghost"
           size="sm"
-          disabled={mine?.loading ?? false}
+          disabled={waiting || (mine?.loading ?? false)}
           onPress={() => void loadUpdates(envId)}
         />
       </Row>
@@ -96,7 +99,7 @@ export function renderUpdatesSection(
             )}
           </Row>
           {marimoOutdated ? (
-            <Button key="update-marimo" tone="accent" size="sm" disabled={locked} onPress={() => plan(['marimo'])}>
+            <Button key="update-marimo" tone="accent" size="sm" disabled={cannotPlan} onPress={() => plan(['marimo'])}>
               Update marimo
             </Button>
           ) : null}
@@ -112,7 +115,7 @@ export function renderUpdatesSection(
           key="update-all"
           variant="outline"
           size="sm"
-          disabled={locked || updatable.length === 0}
+          disabled={cannotPlan || updatable.length === 0}
           onPress={() => plan(updatable.map((o) => o.name))}
         >
           {updatable.length > 0 ? `Update all outdated (${updatable.length})` : 'Update all outdated'}
@@ -122,7 +125,7 @@ export function renderUpdatesSection(
             key="undo"
             variant="outline"
             size="sm"
-            disabled={locked}
+            disabled={cannotPlan}
             onPress={() => requestPlan(() => plugin.request('updates.planUndo', { envId }))}
           >
             Undo last update

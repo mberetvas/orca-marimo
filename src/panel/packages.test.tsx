@@ -1,7 +1,8 @@
 import { assert, afterEach, hostError, mount, test, type TestPanel } from 'orca/testing'
 import type { CommandPlan } from '../protocol'
 import * as panelModule from '../panel'
-import { A, envHost, hostWith, INSTALLED, INSTALL_PLAN, OPENED, PKGS, TABLE, timeoutOf } from './test-helpers'
+import { requestPlan } from './plan'
+import { A, envHost, hostWith, INSTALLED, INSTALL_PLAN, NO_UPDATES, OPENED, PKGS, TABLE, timeoutOf } from './test-helpers'
 
 let panel: TestPanel | undefined
 afterEach(async () => {
@@ -604,4 +605,162 @@ test('Packages tab: a failing health check shows its message in a danger callout
   await panel!.press({ testId: 'health-check' })
   assert.equal(panel!.find({ type: 'Callout', testId: 'health-result' })?.props.tone, 'danger')
   assert.ok(panel!.find({ testId: 'health-result' })?.text.includes('cannot read env'))
+})
+
+// --- one plan request at a time ---
+
+/** A plan request that stays unanswered until `answer` is called. */
+const heldRequest = () => {
+  let answer: (plan: CommandPlan) => void = () => {}
+  const done = requestPlan(() => new Promise<CommandPlan>((resolve) => (answer = resolve)))
+  return { done, answer: (plan: CommandPlan) => answer(plan) }
+}
+const preparingShown = () => panel!.find({ type: 'Spinner', label: 'Preparing a plan' }) !== null
+
+test('while a plan is being prepared, every plan button on every tab is off and the panel says so', async () => {
+  await openPackages({
+    'packages.installed': () => ({ packages: PKGS }),
+    'updates.list': () => ({
+      outdated: [{ name: 'marimo', version: '0.25.2', latest: '0.26.0', heldBackBy: null }],
+      marimo: { installed: '0.25.2', latest: '0.26.0' },
+      olderNotebooks: [],
+      snapshot: { at: 1 }
+    })
+  })
+  for (const label of ['Add by name', 'Install from file', 'Health']) await panel!.toggle({ type: 'Collapsible', label })
+  await panel!.selectRows({ label: INSTALLED }, ['pandas'])
+  await panel!.type({ label: 'Pin to version' }, '1.0')
+  await panel!.type({ label: 'Requirements file' }, '/w/requirements.txt')
+
+  /** Each button must be on, off while a request is held, and on again after its answer. */
+  const check = async (buttons: { testId?: string; type?: 'Button'; text?: string }[]) => {
+    const off = () =>
+      buttons.map((b) => {
+        const found = panel!.find(b)
+        assert.ok(found, JSON.stringify(b))
+        return found.props.disabled === true
+      })
+    assert.deepEqual(off(), buttons.map(() => false))
+    assert.equal(preparingShown(), false)
+    const held = heldRequest()
+    await panel!.rerender()
+    assert.deepEqual(off(), buttons.map(() => true))
+    assert.equal(preparingShown(), true)
+    held.answer(UNINSTALL_PLAN)
+    await held.done
+    await panel!.rerender()
+    assert.deepEqual(off(), buttons.map(() => false))
+    assert.equal(preparingShown(), false)
+  }
+
+  await check(['install-dlt', 'uninstall', 'pin', 'update-marimo', 'update-all', 'undo', 'file-install'].map((testId) => ({ testId })))
+  await panel!.select({ type: 'Tabs' }, 'environment')
+  await panel!.toggle({ type: 'Collapsible', label: 'Create env' })
+  await check([{ testId: 'remove-default' }, { type: 'Button', text: 'Plan create' }])
+  await panel!.select({ type: 'Tabs' }, 'notebooks')
+  await panel!.select({ label: 'Source' }, 'library')
+  await check([{ type: 'Button', text: 'Add library to Orca' }, { type: 'Button', text: 'Version with git' }])
+})
+
+test('a plan answered after a newer request is not shown, and is cancelled', async () => {
+  const cancelled: unknown[] = []
+  await openEnvSections({ 'plan.cancel': (input: unknown) => (cancelled.push(input), {}) })
+  const slow = heldRequest()
+  await requestPlan(async () => UNINSTALL_PLAN)
+  slow.answer(INSTALL_PLAN)
+  await slow.done
+  await panel!.settled()
+  assert.equal(panel!.find({ type: 'Card' })?.label, 'Uninstall pandas from open')
+  assert.deepEqual(cancelled, [{ id: 'i1' }])
+})
+
+test('Confirm does not clear a newer plan that arrived while it ran', async () => {
+  await openEnvSections({
+    'packages.planUninstall': () => UNINSTALL_PLAN,
+    'plan.run': async () => {
+      await requestPlan(async () => INSTALL_PLAN)
+      return { terminalId: 't1' }
+    }
+  })
+  await panel!.selectRows({ label: INSTALLED }, ['pandas'])
+  await panel!.press({ testId: 'uninstall' })
+  await panel!.press({ text: 'Confirm' })
+  assert.equal(panel!.find({ type: 'Card' })?.label, 'Install dlt into proj/.venv')
+  assert.ok(panel!.findAll({ type: 'Callout' }).some((c) => c.text === 'Uninstall pandas from open: Running in terminal'))
+})
+
+// --- the env the sections act on ---
+
+test('Packages tab: Rescan lists the env the scan now resolves, in Installed and Updates', async () => {
+  let fail = true
+  const updates: unknown[] = []
+  await openEnvSections({
+    'packages.missing': () => {
+      if (fail) throw hostError('scan_failed', 'SyntaxError: bad')
+      return { envId: 'existing:cd', mode: 'env', missing: [] }
+    },
+    'packages.installed': (input: { envId: string }) => ({ packages: input.envId === 'existing:cd' ? PKGS : [] }),
+    'updates.list': (input: unknown) => (updates.push(input), NO_UPDATES)
+  })
+  assert.deepEqual(panel!.rowsOf({ label: INSTALLED }), [])
+  fail = false
+  await panel!.press({ label: 'Rescan' })
+  assert.equal(panel!.find({ type: 'Select', label: 'Env' })?.props.value, 'existing:cd')
+  assert.deepEqual(panel!.rowsOf({ label: INSTALLED }), ['marimo', 'pandas'])
+  assert.deepEqual(updates.at(-1), { envId: 'existing:cd' })
+  assert.equal(panel!.find({ type: 'Spinner', label: 'Checking PyPI' }), null)
+})
+
+test('Packages tab: during the first scan nothing acts on the default env', async () => {
+  const asked: unknown[] = []
+  let during: unknown[] = []
+  await openEnvSections({
+    'packages.missing': async () => {
+      await sleep(30)
+      during = [
+        panel!.find({ label: 'Check for updates' })?.props.disabled,
+        panel!.find({ label: 'Refresh installed' })?.props.disabled,
+        asked.length
+      ]
+      return { envId: 'existing:cd', mode: 'env', missing: [] }
+    },
+    'packages.installed': (input: unknown) => (asked.push(input), { packages: PKGS }),
+    'extras.list': (input: unknown) => (asked.push(input), { dist: 'marimo', error: 'not_installed' })
+  })
+  assert.deepEqual(during, [true, true, 0])
+  assert.equal(panel!.find({ label: 'Refresh installed' })?.props.disabled, false)
+})
+
+test('Packages tab: Preview, Install and Install from file are off while a scan is running', async () => {
+  let during: boolean[] | null = null
+  let sample = false
+  await openEnvSections({
+    'packages.missing': async () => {
+      if (sample) {
+        await sleep(30)
+        during = ['add-preview', 'add-install', 'file-install'].map(isDisabled)
+      }
+      return { envId: 'existing:cd', mode: 'env', missing: [] }
+    },
+    'packages.preview': () => ({ changes: [{ name: 'polars', from: null, to: '1.2.0' }] })
+  })
+  for (const label of ['Add by name', 'Install from file', 'Health']) await panel!.toggle({ type: 'Collapsible', label })
+  await panel!.type({ label: 'Package name' }, 'polars')
+  await panel!.press({ testId: 'add-preview' })
+  await panel!.type({ label: 'Requirements file' }, '/w/requirements.txt')
+  sample = true
+  await panel!.press({ label: 'Rescan' })
+  assert.deepEqual(during, [true, true, true])
+  assert.deepEqual(['add-preview', 'add-install', 'file-install'].map(isDisabled), [false, false, false])
+})
+
+test('Packages tab: after a failed scan the default env sections work', async () => {
+  await openEnvSections({
+    'packages.missing': () => {
+      throw hostError('scan_failed', 'SyntaxError: bad')
+    }
+  })
+  assert.equal(panel!.find({ type: 'Select', label: 'Env' })?.props.value, 'default')
+  assert.deepEqual(panel!.rowsOf({ label: INSTALLED }), ['marimo', 'pandas'])
+  assert.equal(panel!.find({ label: 'Refresh installed' })?.props.disabled, false)
 })

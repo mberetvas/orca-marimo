@@ -85,7 +85,7 @@ export const envHost = (over: Record<string, unknown> = {}) =>
   })
 
 export const A = '/Users/me/proj/a.py'
-export const OPENED = { url: 'http://localhost:2718?access_token=t', port: 2718, warning: null }
+export const OPENED = { url: 'http://localhost:2718/', port: 2718, warning: null }
 export const INSTALL_PLAN: CommandPlan = {
   id: 'i1',
   title: 'Install dlt into proj/.venv',

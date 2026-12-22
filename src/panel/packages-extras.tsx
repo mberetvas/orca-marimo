@@ -1,6 +1,7 @@
 import { Badge, Button, Callout, Collapsible, plugin, Row, Spinner, Stack, Text, type OrcaNode } from 'orca'
 import type { CommandPlan, ExtraInfo } from '../protocol'
 import { LONG_REQUEST_MS } from '../protocol'
+import { isPlanPreparing } from './plan'
 import { createQuery } from './query'
 
 interface ExtrasData {
@@ -58,7 +59,7 @@ export function renderExtrasSection(
                   {`${x.name} ${x.installed}/${x.total}`}
                 </Badge>
                 {x.state !== 'full' ? (
-                  <Button key={`add-extra-${x.name}`} variant="outline" size="sm" disabled={locked} onPress={() => plan(x.name)}>
+                  <Button key={`add-extra-${x.name}`} variant="outline" size="sm" disabled={locked || isPlanPreparing()} onPress={() => plan(x.name)}>
                     Add
                   </Button>
                 ) : null}

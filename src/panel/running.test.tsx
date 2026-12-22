@@ -14,7 +14,7 @@ const runtime = (port: number, extra: Partial<RuntimeRow> = {}): RuntimeRow => (
   pid: 100 + port,
   notebook: `/Users/me/proj/nb${port}.py`,
   owned: true,
-  url: `http://localhost:${port}?access_token=t`,
+  url: `http://localhost:${port}/`,
   terminalId: `t${port}`,
   startedAt: 1,
   state: 'running',

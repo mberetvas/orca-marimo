@@ -208,3 +208,31 @@ test('a planRegister failure (no Orca CLI) shows its message', async () => {
   assert.equal(panel.find({ type: 'Card' }), null)
   assert.ok(panel.findAll({ type: 'Callout' }).some((c) => c.text.includes('Orca CLI was not found')))
 })
+
+test('New notebook: when marimo fails to start, the file it created is listed and Running is loaded again', async () => {
+  let created = false
+  let runtimes = 0
+  panel = await mount(panelModule, {
+    host: libraryHost({
+      'notebooks.list': () => ({
+        notebooks: created ? [LIB_NB, { ...LIB_NB, path: `${LIB}/scratch.py` }] : [LIB_NB],
+        truncated: false
+      }),
+      'runtimes.list': () => {
+        runtimes++
+        return { rows: [] }
+      },
+      'library.new': () => {
+        created = true
+        throw hostError('start_failed', 'marimo did not start')
+      }
+    })
+  })
+  await panel.select({ label: 'Source' }, 'library')
+  await panel.type({ label: 'New notebook' }, 'scratch')
+  const before = runtimes
+  await panel.press({ text: 'New' })
+  assert.deepEqual(panel.rowsOf({ label: 'Notebooks: Library' }), [`${LIB}/l.py`, `${LIB}/scratch.py`])
+  assert.ok(runtimes > before)
+  assert.ok(panel.findAll({ type: 'Callout' }).some((c) => c.text.includes('marimo did not start')))
+})

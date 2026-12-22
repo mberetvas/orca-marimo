@@ -5,7 +5,7 @@ import { notebookNameError } from '../core/library'
 import type { NotebookInfo } from '../protocol'
 import { LONG_REQUEST_MS } from '../protocol'
 import { selectedNotebook } from './nav'
-import { showPlan } from './plan'
+import { isPlanPreparing, requestPlan } from './plan'
 import { errorMessage } from './query'
 import { loadRunning } from './running'
 
@@ -52,7 +52,7 @@ async function act(run: () => Promise<void>): Promise<void> {
 }
 
 const planCopy = (src: string, destDir: () => Promise<string>) =>
-  act(async () => showPlan(await plugin.request('library.planCopy', { src, destDir: await destDir() })))
+  act(() => requestPlan(async () => plugin.request('library.planCopy', { src, destDir: await destDir() })))
 
 const copyToLibrary = (n: NotebookInfo) => planCopy(n.path, async () => (await plugin.request('library.status', {})).path)
 
@@ -69,6 +69,9 @@ async function createNotebook(onChanged: () => void): Promise<void> {
     void loadRunning() // the Running tab lists the server just started
   } catch (e) {
     patch({ creating: null, error: errorMessage(e) })
+    // The file is written before marimo starts, so it can exist although the request failed.
+    onChanged()
+    void loadRunning()
   }
 }
 
@@ -79,7 +82,7 @@ export function CopyToLibraryButton(props: { picked: NotebookInfo | null }) {
   const { picked } = props
   if (picked?.source !== 'project') return null
   return (
-    <Button variant="outline" size="sm" icon="copy" onPress={() => void copyToLibrary(picked)}>
+    <Button variant="outline" size="sm" icon="copy" disabled={isPlanPreparing()} onPress={() => void copyToLibrary(picked)}>
       Copy to library
     </Button>
   )
@@ -148,7 +151,7 @@ export function LibraryTools(props: { picked: NotebookInfo | null; inLibraryView
                 variant="outline"
                 size="sm"
                 icon="copy"
-                disabled={target === null}
+                disabled={target === null || isPlanPreparing()}
                 onPress={() => (target ? void copyToProject(picked, target) : undefined)}
               >
                 Copy to project
@@ -162,9 +165,8 @@ export function LibraryTools(props: { picked: NotebookInfo | null; inLibraryView
                   variant="outline"
                   size="sm"
                   icon="folder"
-                  onPress={() =>
-                    void act(async () => showPlan(await plugin.request('library.planRegister', {})))
-                  }
+                  disabled={isPlanPreparing()}
+                  onPress={() => void act(() => requestPlan(() => plugin.request('library.planRegister', {})))}
                 >
                   Add library to Orca
                 </Button>
@@ -174,7 +176,8 @@ export function LibraryTools(props: { picked: NotebookInfo | null; inLibraryView
                   variant="outline"
                   size="sm"
                   icon="branch"
-                  onPress={() => void act(async () => showPlan(await plugin.request('library.planGitInit', {})))}
+                  disabled={isPlanPreparing()}
+                  onPress={() => void act(() => requestPlan(() => plugin.request('library.planGitInit', {})))}
                 >
                   Version with git
                 </Button>
