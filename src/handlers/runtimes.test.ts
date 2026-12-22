@@ -30,12 +30,12 @@ const OWNED: StoredRuntime = {
   terminalId: 't1',
   workspaceId: 'w1',
   tokenFile: `${RUN_DIR}/2797.token`,
-  url: 'http://localhost:2797?access_token=tok',
+  url: 'http://localhost:2797',
   startedAt: 400_000 // fakeDeps.now() is 1_000_000
 }
 const STALE: StoredRuntime = { ...OWNED, port: 2900, terminalId: 't9', tokenFile: `${RUN_DIR}/2900.token`, startedAt: 1 }
 const ws = { id: 'w1', kind: 'worktree', name: 'w', project: 'p', projectId: 'p1', path: '/w', branch: 'main', hostId: 'local' }
-const tabCommand = (selector: string, url = OWNED.url) =>
+const tabCommand = (selector: string, url = `${OWNED.url}?access_token=tok`) =>
   joinCommand(['/orca/bin/orca', 'tab', 'create', '--url', url, '--worktree', selector, '--json'])
 
 async function mount(
@@ -208,7 +208,7 @@ test('runtime.stop on a foreign or unknown port is not_owned and closes nothing'
   await worker.deactivate()
 })
 
-test('runtime.reopen opens the stored url in a tab of the stored workspace', async () => {
+test('runtime.reopen opens the stored url, with the token from its file, in a tab of the stored workspace', async () => {
   const { worker, deps } = await mount()
   assert.deepEqual(await worker.request('runtime.reopen', { port: 2797 }), { ok: true })
   assert.deepEqual(deps.ran, [PS_CMD, LSOF_CMD, tabCommand('path:/w')])

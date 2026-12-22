@@ -67,6 +67,31 @@ export function parseMarimoUrl(lines: string[], token: string, port: number): st
   return null
 }
 
+/** `url` without its `access_token` parameter: what may be stored, returned or shown. */
+export function stripToken(url: string): string {
+  return url.replace(/([?&])access_token=[^&#]*(&?)/g, (_, lead: string, more: string) => (more ? lead : ''))
+}
+
+/** `url` with `token` as its `access_token`. Build it only at the moment a browser needs it. */
+export function withToken(url: string, token: string): string {
+  const base = stripToken(url)
+  return `${base}${base.includes('?') ? '&' : '?'}${TOKEN_PARAM}${token}`
+}
+
+/**
+ * `text` (command output, terminal lines) fit to show: every `access_token=` value is replaced, and so is
+ * `token` itself wherever it stands, also when a terminal wrapped it over several lines.
+ */
+export function redactTokens(text: string, token = ''): string {
+  let out = text
+  // A very short string is no token (real ones are 48 characters) and would blank ordinary words.
+  if (token.length >= 6) {
+    const chars = [...token].map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    out = out.replace(new RegExp(chars.join('(?:\\r?\\n)?'), 'g'), '<redacted>')
+  }
+  return out.replace(/access_token=[^&#\s"']*/g, 'access_token=<redacted>')
+}
+
 /** The `orca tab create --worktree` selector of a workspace. A folder id is unverified: callers retry with `active`. */
 export function tabSelector(ws: { kind: 'worktree' | 'folder'; path: string; id: string }): string {
   return ws.kind === 'folder' ? `folder:${ws.id}` : `path:${ws.path}`

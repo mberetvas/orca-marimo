@@ -4,11 +4,20 @@
 import type { JsonValue } from 'orca/worker'
 import { resolveLaunchEnv, type LaunchEnv } from '../core/envs'
 import { pluginError } from '../core/errors'
-import { buildLaunchCommand, findFreePort, parseMarimoUrl, tabSelector } from '../core/launch'
-import { parseNotebookMeta } from '../core/notebook'
+import {
+  buildLaunchCommand,
+  findFreePort,
+  parseMarimoUrl,
+  redactTokens,
+  stripToken,
+  tabSelector,
+  withToken
+} from '../core/launch'
+import { outsideIndexEntries, parseNotebookMeta } from '../core/notebook'
 import { ownServerUrl, redirectHtml } from '../core/open-redirect'
 import { defaultPaths } from '../core/paths'
 import {
+  isProcessAlive,
   liveServers as liveServersOf,
   matchesOwnedServer,
   parseLsof,
@@ -57,6 +66,41 @@ export interface LaunchResult {
   url: string
   port: number
   warning: 'marimo-only' | null
+  /** Set when the server shown was started with another env (or mode) than the notebook resolves to today. */
+  envWarning?: string
+}
+
+/** A launch whose URL is still awaited; `ready` resolves with the record once marimo printed it. */
+interface PendingLaunch {
+  port: number
+  ready: Promise<StoredRuntime>
+}
+
+// Per-Deps launches in progress, by notebook path, and the tail of each lock's queue.
+const pendingLaunches = new WeakMap<Deps, Map<string, PendingLaunch>>()
+const lockTails = new WeakMap<Deps, Map<'launch' | 'store', Promise<unknown>>>()
+
+function pendingFor(deps: Deps): Map<string, PendingLaunch> {
+  let pending = pendingLaunches.get(deps)
+  if (!pending) {
+    pending = new Map()
+    pendingLaunches.set(deps, pending)
+  }
+  return pending
+}
+
+const pendingPorts = (deps: Deps): number[] => [...pendingFor(deps).values()].map((p) => p.port)
+
+/** Runs `task` after every earlier task of the same lock has settled. */
+function locked<T>(deps: Deps, name: 'launch' | 'store', task: () => Promise<T>): Promise<T> {
+  let tails = lockTails.get(deps)
+  if (!tails) {
+    tails = new Map()
+    lockTails.set(deps, tails)
+  }
+  const result = (tails.get(name) ?? Promise.resolve()).then(task)
+  tails.set(name, result.catch(() => {}))
+  return result
 }
 
 // Per-Deps redirect-file write tracker so an older 30 s timer never deletes a newer file,
@@ -78,18 +122,48 @@ function redirectTracker(deps: Deps): RedirectTracker {
 
 // ---- Storage & process discovery ----
 
-async function loadRuntimes(deps: Deps): Promise<Record<string, StoredRuntime>> {
+async function readRuntimes(deps: Deps): Promise<Record<string, StoredRuntime>> {
   const value = await deps.orca.storage.get(RUNTIMES_KEY)
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as unknown as Record<string, StoredRuntime>)
     : {}
 }
 
-async function saveRuntime(deps: Deps, runtime: StoredRuntime): Promise<void> {
-  const all = await loadRuntimes(deps)
-  all[String(runtime.port)] = runtime
-  await deps.orca.storage.set(RUNTIMES_KEY, all as unknown as JsonValue)
+/** A record as saved by an older version, whose url holds the token. */
+const holdsToken = (r: StoredRuntime): boolean => typeof r?.url === 'string' && r.url.includes('access_token=')
+
+const withoutTokens = (all: Record<string, StoredRuntime>): Record<string, StoredRuntime> =>
+  Object.fromEntries(
+    Object.entries(all).map(([port, r]) => [port, holdsToken(r) ? { ...r, url: stripToken(r.url) } : r])
+  )
+
+/** The stored records, never with a token: the next write of any of them cleans an old one. */
+async function loadRuntimes(deps: Deps): Promise<Record<string, StoredRuntime>> {
+  return withoutTokens(await readRuntimes(deps))
 }
+
+/** Rewrites records that still hold a token, so it does not wait in storage for the next change. */
+export function scrubStoredTokens(deps: Deps): Promise<void> {
+  return locked(deps, 'store', async () => {
+    const all = await readRuntimes(deps)
+    if (!Object.values(all).some(holdsToken)) return
+    await deps.orca.storage.set(RUNTIMES_KEY, withoutTokens(all) as unknown as JsonValue)
+  })
+}
+
+/** Changes the stored records one writer at a time; `change` returns false when there is nothing to write. */
+function updateRuntimes(deps: Deps, change: (all: Record<string, StoredRuntime>) => boolean): Promise<void> {
+  return locked(deps, 'store', async () => {
+    const all = await loadRuntimes(deps)
+    if (change(all)) await deps.orca.storage.set(RUNTIMES_KEY, all as unknown as JsonValue)
+  })
+}
+
+const saveRuntime = (deps: Deps, runtime: StoredRuntime): Promise<void> =>
+  updateRuntimes(deps, (all) => {
+    all[String(runtime.port)] = runtime
+    return true
+  })
 
 /**
  * Removes records by port. It re-reads storage first, so a runtime that `notebook.open` saved
@@ -97,19 +171,25 @@ async function saveRuntime(deps: Deps, runtime: StoredRuntime): Promise<void> {
  */
 async function dropRuntimes(deps: Deps, ports: string[]): Promise<void> {
   if (ports.length === 0) return
-  const all = await loadRuntimes(deps)
-  let changed = false
-  for (const port of ports) {
-    if (port in all) {
-      delete all[port]
-      changed = true
+  await updateRuntimes(deps, (all) => {
+    let changed = false
+    for (const port of ports) {
+      if (port in all) {
+        delete all[port]
+        changed = true
+      }
     }
-  }
-  if (changed) await deps.orca.storage.set(RUNTIMES_KEY, all as unknown as JsonValue)
+    return changed
+  })
 }
 
-/** Every marimo server listening on this computer, from `ps` and `lsof`. Rejects when either cannot run. */
-async function liveServers(deps: Deps): Promise<LiveServer[]> {
+interface Scan {
+  live: LiveServer[]
+  processes: { pid: number; args: string }[]
+}
+
+/** Every process, and every marimo server listening on this computer, from `ps` and `lsof`. Rejects when either cannot run. */
+async function scan(deps: Deps): Promise<Scan> {
   const ps = await deps.run.run(PS, ['-axo', 'pid=,args='])
   if (ps.code !== 0) {
     throw new Error(`Could not list processes: ${(ps.stderr || ps.stdout).trim() || `ps exited with ${ps.code}`}`)
@@ -120,7 +200,8 @@ async function liveServers(deps: Deps): Promise<LiveServer[]> {
   if (lsof.code === 127 || lsof.code === 124) {
     throw new Error(`Could not list listening ports: ${lsof.stderr.trim() || `lsof exited with ${lsof.code}`}`)
   }
-  return liveServersOf(parsePs(ps.stdout), parseLsof(lsof.stdout))
+  const processes = parsePs(ps.stdout)
+  return { processes, live: liveServersOf(processes, parseLsof(lsof.stdout)) }
 }
 
 /** The stored record of a server this plugin started; anything else is refused. */
@@ -130,11 +211,6 @@ async function ownedRuntime(deps: Deps, port: number): Promise<StoredRuntime> {
     throw pluginError('not_owned', `The marimo on port ${port} was not started by this plugin.`)
   }
   return own
-}
-
-/** The live server on this port that was started with this record's token file, if any. */
-async function findLiveOwned(deps: Deps, own: StoredRuntime): Promise<LiveServer | undefined> {
-  return (await liveServers(deps)).find((s) => matchesOwnedServer(s, own))
 }
 
 // ---- Secret-file lifecycle (`.token` and `.open.html`) ----
@@ -255,6 +331,24 @@ function urlFromTokenFile(url: string, tokenFile: string): string {
   return `--url ${shellQuote(prefix)}"$(cat ${shellQuote(tokenFile)})"${suffix === '' ? '' : shellQuote(suffix)}`
 }
 
+/**
+ * The URL a browser needs for this plugin's own server on `port`: the token-less `url` with the token read
+ * from its 0600 file. Refused for any other address, so the token never goes to a server that is not ours.
+ */
+async function tokenUrl(deps: Deps, target: { url: string; tokenFile: string; port: number }): Promise<{ url: string; token: string }> {
+  if (ownServerUrl(target.url, target.port) === null) {
+    throw pluginError('open_failed', `Refusing to open a URL that is not the plugin's own server on port ${target.port}.`)
+  }
+  const token = (await deps.fs.readText(target.tokenFile).catch(() => '')).trim()
+  if (token === '') {
+    throw pluginError(
+      'open_failed',
+      `marimo is running on port ${target.port}, but its token file is gone. Stop it in the Running tab and open the notebook again.`
+    )
+  }
+  return { url: withToken(target.url, token), token }
+}
+
 /** The `orca.log` line of one open step; never the URL or the token, only the port, mode, workspace selector kind and tab. */
 function logOpenStep(deps: Deps, fields: Record<string, string | number>): void {
   try {
@@ -313,7 +407,7 @@ async function openTab(
   deps: Deps,
   workspaceId: string,
   ws: Workspace | null,
-  url: string,
+  { url, token }: { url: string; token: string },
   tokenFile: string,
   port: number
 ): Promise<void> {
@@ -347,7 +441,7 @@ async function openTab(
   if (result.code !== 0) {
     throw pluginError(
       'tab_failed',
-      `marimo is running, but the browser tab did not open (${(result.stderr || result.stdout).trim() || `exit ${result.code}`}). Open ${url} yourself.`
+      `marimo is running, but the browser tab did not open (${redactTokens((result.stderr || result.stdout).trim(), token) || `exit ${result.code}`}). Open it again from the Running tab, or set "Open in" to the system browser first.`
     )
   }
 
@@ -373,12 +467,14 @@ async function showNotebook(
   target: { workspaceId: string; ws: Workspace | null; url: string; tokenFile: string; port: number },
   openIn?: OpenIn
 ): Promise<void> {
-  if ((openIn ?? (await loadOpenIn(deps))) === 'system') {
-    await openInSystem(deps, target.url, target.port)
+  const system = (openIn ?? (await loadOpenIn(deps))) === 'system'
+  const full = await tokenUrl(deps, target)
+  if (system) {
+    await openInSystem(deps, full.url, target.port)
     logOpenStep(deps, { port: target.port, mode: 'system' })
     return
   }
-  return openTab(deps, target.workspaceId, target.ws, target.url, target.tokenFile, target.port)
+  return openTab(deps, target.workspaceId, target.ws, full, target.tokenFile, target.port)
 }
 
 /** Shows a running server of this plugin (an Orca tab or the system browser, per "Open in") with the url and token file it stored. */
@@ -393,24 +489,146 @@ async function showRuntime(deps: Deps, own: StoredRuntime): Promise<void> {
 }
 
 /**
- * Opens a tab on the server this plugin already runs for `notebook` (same checks as `runtime.reopen`: the
- * live server must carry the stored token file) and returns its record; null when there is none, so the
- * caller starts a new one. With no stored record for the file, ps and lsof are not run at all; if they
- * fail, the answer is null too (a missed reuse must not block opening).
+ * The server this plugin already has for `notebook`: listening (same check as `runtime.reopen`: it must carry
+ * the stored token file), or a marimo process that carries it and does not listen yet (a slow first start).
+ * Null when there is none, so the caller starts a new one. With no stored record for the file, ps and lsof are
+ * not run at all; if they fail, the answer is null too (a missed reuse must not block opening).
  */
-async function reuseRunning(deps: Deps, notebook: string): Promise<StoredRuntime | null> {
+async function findExisting(deps: Deps, notebook: string): Promise<{ own: StoredRuntime; listening: boolean } | null> {
   const candidates = Object.values(await loadRuntimes(deps)).filter((r) => r.notebook === notebook)
   if (candidates.length === 0) return null
-  let live: LiveServer[]
+  let found: Scan
   try {
-    live = await liveServers(deps)
+    found = await scan(deps)
   } catch {
     return null
   }
-  const own = candidates.find((r) => live.some((s) => matchesOwnedServer(s, r)))
-  if (!own) return null
+  const listening = candidates.find((r) => found.live.some((s) => matchesOwnedServer(s, r)))
+  if (listening) return { own: listening, listening: true }
+  const starting = candidates.find((r) => isProcessAlive(r, found.processes))
+  return starting ? { own: starting, listening: false } : null
+}
+
+// ---- Launching ----
+
+/** The address marimo serves on this port, known before marimo prints it. */
+const predictedUrl = (port: number): string => `http://localhost:${port}/`
+
+/**
+ * Reads the server's terminal until marimo prints its URL, then stores it (unless the record was dropped
+ * meanwhile). On timeout the record and token file stay: marimo may still be installing packages.
+ */
+async function waitForUrl(deps: Deps, own: StoredRuntime): Promise<StoredRuntime> {
+  const started = deps.now()
+  let lines: string[] = []
+  let url: string | null = null
+  for (let poll = 0; poll < MAX_POLLS && deps.now() - started < TIMEOUT_MS; poll++) {
+    if (poll > 0) await deps.sleep(POLL_MS)
+    try {
+      lines = (await deps.orca.host.call('terminal.read', { terminalId: own.terminalId })).lines
+    } catch {
+      continue // the terminal may not be readable yet
+    }
+    // Only the address is kept, so the token the line carries is not needed.
+    url = parseMarimoUrl(lines, '', own.port)
+    if (url !== null) break
+  }
+
+  if (url === null) {
+    // marimo's `URL:` line carries the token; redact before cutting, as a wrapped token spans lines.
+    const token = (await deps.fs.readText(own.tokenFile).catch(() => '')).trim()
+    const tail = redactTokens(lines.join('\n'), token).split('\n').slice(-TAIL_LINES).join('\n')
+    const hint =
+      own.mode === 'sandbox'
+        ? " A first sandbox start installs the notebook's packages and can take longer: when the terminal has finished, press Open again."
+        : ''
+    throw pluginError('marimo_start_failed', `marimo did not print a URL within 30 s.${hint} Terminal output:\n${tail}`)
+  }
+
+  const ready = { ...own, url: stripToken(url) }
+  await updateRuntimes(deps, (all) => {
+    if (all[String(own.port)]?.terminalId !== own.terminalId) return false
+    all[String(own.port)] = ready
+    return true
+  })
+  return ready
+}
+
+/** Waits for `own`'s URL, listed as a launch in progress until it settles. */
+function awaitLaunch(deps: Deps, own: StoredRuntime): PendingLaunch {
+  const pending = pendingFor(deps)
+  const entry: PendingLaunch = { port: own.port, ready: waitForUrl(deps, own) }
+  pending.set(own.notebook, entry)
+  const done = () => {
+    if (pending.get(own.notebook) === entry) pending.delete(own.notebook)
+  }
+  void entry.ready.then(done, done)
+  return entry
+}
+
+/**
+ * Picks a port, writes the 0600 token file, starts marimo in a terminal and records the runtime at once, so
+ * the server is owned from the start. Call it only under the `launch` lock: that keeps ports distinct.
+ */
+async function beginLaunch(deps: Deps, path: string, prepared: PreparedLaunch): Promise<PendingLaunch> {
+  const { launch, workspaceId } = prepared
+  const taken = Object.keys(await loadRuntimes(deps)).map(Number)
+  const port = await findFreePort(deps.isPortFree, taken)
+  const token = deps.randomToken()
+  const tokenFile = await writeTokenFile(deps, port, token)
+
+  const base = path.slice(path.lastIndexOf('/') + 1)
+  let terminalId: string
+  try {
+    ;({ terminalId } = await deps.orca.host.call('terminal.create', {
+      workspaceId,
+      title: `marimo: ${base}`,
+      command: buildLaunchCommand({
+        marimo: `${launch.env.path}/bin/marimo`,
+        mode: launch.mode,
+        port,
+        tokenFile,
+        notebook: path
+      })
+    }))
+  } catch (e) {
+    await deps.fs.remove(tokenFile).catch(() => {})
+    throw e
+  }
+
+  const own: StoredRuntime = {
+    port,
+    notebook: path,
+    terminalId,
+    workspaceId,
+    tokenFile,
+    url: predictedUrl(port),
+    startedAt: deps.now(),
+    envId: launch.env.id,
+    mode: launch.mode
+  }
+  await saveRuntime(deps, own)
+  return awaitLaunch(deps, own)
+}
+
+/** Why the running server does not match what `launch` would start today, or null (also for old records). */
+async function staleEnvWarning(deps: Deps, own: StoredRuntime, launch: LaunchEnv): Promise<string | null> {
+  if (own.envId === undefined) return null
+  if (own.envId === launch.env.id && (own.mode === undefined || own.mode === launch.mode)) return null
+  const envs = await listEnvs(deps)
+  const label = (mode: 'sandbox' | 'env' | undefined, id: string): string =>
+    mode === 'sandbox' ? 'a sandbox (inline dependencies)' : `env "${envs.find((e) => e.id === id)?.name ?? id}"`
+  const name = own.notebook.slice(own.notebook.lastIndexOf('/') + 1)
+  return `${name} is still running in ${label(own.mode, own.envId)}. Stop it and open it again to use ${label(launch.mode, launch.env.id)}.`
+}
+
+/** Shows a server that was already there, or already being started, with a warning when its env is out of date. */
+async function showExisting(deps: Deps, own: StoredRuntime, launch: LaunchEnv): Promise<LaunchResult> {
+  const envWarning = await staleEnvWarning(deps, own, launch)
   await showRuntime(deps, own)
-  return own
+  const { url, port } = own
+  if (envWarning !== null) return { url, port, warning: null, envWarning }
+  return { url, port, warning: launch.mode === 'env' ? launch.warning : null }
 }
 
 // ---- Public API ----
@@ -456,91 +674,84 @@ export async function prepareLaunch(
   return { launch: target.launch, workspaceId: target.terminalWorkspace, ws: target.ws, openIn }
 }
 
-/**
- * Starts marimo for `path` using a validated `PreparedLaunch`: writes the 0600 token file, starts marimo
- * in a terminal, waits for its URL, records the runtime, and opens the tab or system browser.
- */
-export async function startNotebook(deps: Deps, path: string, prepared: PreparedLaunch): Promise<LaunchResult> {
+/** Waits for a new launch of this call and shows it as `prepared` says. */
+async function finishLaunch(deps: Deps, started: PendingLaunch, prepared: PreparedLaunch): Promise<LaunchResult> {
   const { launch, workspaceId, ws, openIn } = prepared
-  const taken = Object.keys(await loadRuntimes(deps)).map(Number)
-  const port = await findFreePort(deps.isPortFree, taken)
-  const token = deps.randomToken()
-  const tokenFile = await writeTokenFile(deps, port, token)
-
-  const base = path.slice(path.lastIndexOf('/') + 1)
-  const { terminalId } = await deps.orca.host.call('terminal.create', {
-    workspaceId,
-    title: `marimo: ${base}`,
-    command: buildLaunchCommand({
-      marimo: `${launch.env.path}/bin/marimo`,
-      mode: launch.mode,
-      port,
-      tokenFile,
-      notebook: path
-    })
-  })
-
-  const started = deps.now()
-  let lines: string[] = []
-  let url: string | null = null
-  for (let poll = 0; poll < MAX_POLLS && deps.now() - started < TIMEOUT_MS; poll++) {
-    if (poll > 0) await deps.sleep(POLL_MS)
-    try {
-      lines = (await deps.orca.host.call('terminal.read', { terminalId })).lines
-    } catch {
-      continue // the terminal may not be readable yet
-    }
-    url = parseMarimoUrl(lines, token, port)
-    if (url !== null) break
-  }
-
-  if (url === null) {
-    // The terminal stays open for the user to read; nothing else is kept.
-    await deps.fs.remove(tokenFile).catch(() => {})
-    const tail = lines.slice(-TAIL_LINES).join('\n')
-    const hint =
-      launch.mode === 'sandbox'
-        ? " A first sandbox start installs the notebook's packages and can take longer: when the terminal has finished, press Open again."
-        : ''
-    throw pluginError('marimo_start_failed', `marimo did not print a URL within 30 s.${hint} Terminal output:\n${tail}`)
-  }
-
-  await saveRuntime(deps, {
-    port,
-    notebook: path,
-    terminalId,
-    workspaceId,
-    tokenFile,
-    url,
-    startedAt: deps.now(),
-    envId: launch.env.id
-  })
+  const { url, port, tokenFile } = await started.ready
   await showNotebook(deps, { workspaceId, ws, url, tokenFile, port }, openIn)
   return { url, port, warning: launch.mode === 'env' ? launch.warning : null }
 }
 
 /**
- * The whole `notebook.open` flow for one file: validate the path, resolve its env, then reuse the owned
- * server that already runs this file, or start marimo. The warning is the one the env would give today.
+ * Starts marimo for `path` using a validated `PreparedLaunch`, waits for its URL and opens the tab or system
+ * browser. A launch of the same notebook already in progress is joined instead.
  */
-export async function openNotebook(deps: Deps, path: string, workspaceId: string | null): Promise<LaunchResult> {
+export async function startNotebook(deps: Deps, path: string, prepared: PreparedLaunch): Promise<LaunchResult> {
+  const step = await locked(deps, 'launch', async () => {
+    const running = pendingFor(deps).get(path)
+    return running ? { joined: running } : { started: await beginLaunch(deps, path, prepared) }
+  })
+  if (step.joined) return showExisting(deps, await step.joined.ready, prepared.launch)
+  return finishLaunch(deps, step.started, prepared)
+}
+
+/** How much of one inline-metadata entry, and how many, the review message shows. */
+const MAX_ENTRY_CHARS = 200
+const MAX_ENTRIES = 20
+
+/** Refuses a sandbox start of a notebook whose inline metadata takes packages from outside the default index. */
+async function reviewInlineDeps(deps: Deps, notebook: string): Promise<void> {
+  // The whole file: a cut-off read could hide entries from the check that uv would still see.
+  const entries = outsideIndexEntries(await deps.fs.readText(notebook))
+  if (entries.length === 0) return
+  const name = notebook.slice(notebook.lastIndexOf('/') + 1)
+  const shown = entries.slice(0, MAX_ENTRIES).map((e) => `- ${e.length > MAX_ENTRY_CHARS ? `${e.slice(0, MAX_ENTRY_CHARS)}...` : e}`)
+  if (entries.length > MAX_ENTRIES) shown.push(`- and ${entries.length - MAX_ENTRIES} more: read the notebook's header`)
+  throw pluginError(
+    'inline_deps_review',
+    `${name} was not opened: its inline script metadata has entries that can fetch and run code from outside the default package index.\n${shown.join('\n')}\nOnly if you trust this file, confirm it in the Marimo panel.`
+  )
+}
+
+/**
+ * The whole `notebook.open` flow for one file: validate the path, resolve its env, then reuse the owned
+ * server that already runs or is starting this file, or start marimo. Only the choice is serialised: the
+ * wait for the URL and the tab do not hold up other notebooks.
+ */
+export async function openNotebook(
+  deps: Deps,
+  path: string,
+  workspaceId: string | null,
+  trustInlineDeps = false
+): Promise<LaunchResult> {
   // The path reaches a shell command and `marimo`: never a relative path or one marimo could read as a flag.
   if (!path.startsWith('/')) {
     throw pluginError('invalid_path', 'The notebook path must be absolute and cannot start with -')
   }
   const resolved = await resolveNotebookEnv(deps, path, workspaceId)
-  const warning = resolved.launch.mode === 'env' ? resolved.launch.warning : null
-  const running = await reuseRunning(deps, path)
-  if (running) return { url: running.url, port: running.port, warning }
-  const prepared = await prepareLaunch(deps, resolved)
-  return startNotebook(deps, path, prepared)
+  const step = await locked(deps, 'launch', async () => {
+    const running = pendingFor(deps).get(path)
+    if (running) return { joined: running }
+    const existing = await findExisting(deps, path)
+    if (existing?.listening) return { own: existing.own }
+    if (existing) return { joined: awaitLaunch(deps, existing.own) }
+    const prepared = await prepareLaunch(deps, resolved)
+    // Only a new sandbox server installs the inline dependencies: a reused one and env mode need no review.
+    if (prepared.launch.mode === 'sandbox' && !trustInlineDeps) await reviewInlineDeps(deps, path)
+    return { prepared, started: await beginLaunch(deps, path, prepared) }
+  })
+  if (step.started) return finishLaunch(deps, step.started, step.prepared)
+  return showExisting(deps, step.own ?? (await step.joined!.ready), resolved.launch)
 }
 
 /** Lists all live and starting marimo servers, dropping gone records and cleaning up their secret files. */
 export async function listRuntimes(deps: Deps): Promise<{ rows: RuntimeRow[] }> {
   const stored = await loadRuntimes(deps)
-  const { rows, keep } = reconcile(stored, await liveServers(deps), deps.now())
-  const gone = Object.keys(stored).filter((port) => !(port in keep))
+  const { live, processes } = await scan(deps)
+  const { rows, keep } = reconcile(stored, live, deps.now(), processes)
+  // A launch in progress is never gone: its process may not be in ps yet.
+  const busy = pendingPorts(deps)
+  const gone = Object.keys(stored).filter((port) => !(port in keep) && !busy.includes(Number(port)))
   await dropRuntimes(deps, gone)
   for (const port of gone) await removeRuntimeSecrets(deps, stored[port])
   return { rows }
@@ -549,7 +760,12 @@ export async function listRuntimes(deps: Deps): Promise<{ rows: RuntimeRow[] }> 
 /** Reopens an owned live server in an Orca tab or system browser; drops the record and secrets if gone. */
 export async function reopenRuntime(deps: Deps, port: number): Promise<{ ok: true }> {
   const own = await ownedRuntime(deps, port)
-  if (!(await findLiveOwned(deps, own))) {
+  const { live, processes } = await scan(deps)
+  if (!live.some((s) => matchesOwnedServer(s, own))) {
+    const { keep } = reconcile({ [String(port)]: own }, live, deps.now(), processes)
+    if (String(port) in keep || pendingPorts(deps).includes(port)) {
+      throw pluginError('marimo_start_failed', `The marimo on port ${port} is still starting. Try again when its terminal has finished.`)
+    }
     await dropRuntimes(deps, [String(port)])
     await removeRuntimeSecrets(deps, own)
     throw pluginError('not_owned', `The marimo on port ${port} is no longer running. Open the notebook again.`)
@@ -566,11 +782,15 @@ export async function stopRuntime(deps: Deps, port: number): Promise<{ ok: true 
   } catch (e) {
     // The user may have closed the terminal already: then the server is gone and we clean up. If it
     // still runs, the host refused: keep the record and token so the server is not lost.
-    if (await findLiveOwned(deps, own)) {
+    const { live, processes } = await scan(deps)
+    if (live.some((s) => matchesOwnedServer(s, own)) || isProcessAlive(own, processes)) {
       const reason = e instanceof Error ? e.message : String(e)
       throw new Error(`Could not stop marimo on port ${port}: ${reason}. Close its terminal yourself.`)
     }
   }
+  // A later Open must start afresh, not wait for the server just stopped.
+  const pending = pendingFor(deps)
+  for (const [notebook, launch] of pending) if (launch.port === port) pending.delete(notebook)
   await removeRuntimeSecrets(deps, own)
   await dropRuntimes(deps, [String(port)])
   return { ok: true as const }
@@ -588,17 +808,18 @@ export async function isEnvInUse(deps: Deps, env: { id: string; path: string }):
   const named = all.filter((r) => r.envId === env.id)
   const old = all.filter((r) => r.envId === undefined)
   if (named.length === 0 && old.length === 0) return false
-  let live: LiveServer[]
+  let found: Scan
   try {
-    live = await liveServers(deps)
+    found = await scan(deps)
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e)
     throw pluginError('runtime_check_failed', `Nothing was changed: could not check whether a marimo is using this env. ${why}`)
   }
   if (named.length > 0) {
-    const { keep } = reconcile(Object.fromEntries(named.map((r) => [String(r.port), r])), live, deps.now())
+    const stored = Object.fromEntries(named.map((r) => [String(r.port), r]))
+    const { keep } = reconcile(stored, found.live, deps.now(), found.processes)
     if (Object.keys(keep).length > 0) return true
   }
   const prefix = `${env.path}/bin/`
-  return old.some((r) => live.some((s) => matchesOwnedServer(s, r) && s.args.trimStart().startsWith(prefix)))
+  return old.some((r) => found.live.some((s) => matchesOwnedServer(s, r) && s.args.trimStart().startsWith(prefix)))
 }

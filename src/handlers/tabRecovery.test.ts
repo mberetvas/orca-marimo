@@ -91,7 +91,7 @@ async function mount(
       default: (orca: OrcaWorkerApi) => {
         deps = fakeDeps({
           orca,
-          files: { '/w/a.py': NB, [DEFAULT_MARIMO]: '' },
+          files: { '/w/a.py': NB, [DEFAULT_MARIMO]: '', '/home/u/.orca-marimo/run/2718.token': 'tok' },
           commands: opts.commands,
           overrides: { sleep: sleeper.sleep, ...opts.overrides }
         })
@@ -109,7 +109,7 @@ const open = (worker: Awaited<ReturnType<typeof mount>>['worker']) =>
 test('recovery: the open answers at once and the check waits 10 s after the tab was created', async () => {
   const { worker, deps, sleeper } = await mount({ commands: { [create(TOKEN_URL)]: created('pg1') } })
   const out = (await open(worker)) as { url: string }
-  assert.equal(out.url, TOKEN_URL)
+  assert.equal(out.url, PLAIN_URL)
   assert.deepEqual(deps.ran, [create(TOKEN_URL)], 'no tab show before the wait is over')
   assert.ok(sleeper.waits.some((w) => w.ms === RECOVERY_MS))
   await worker.deactivate()
