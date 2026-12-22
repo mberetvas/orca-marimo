@@ -56,11 +56,12 @@ export function changeLine(c: PackageChange): string {
 /**
  * `uv pip install --dry-run`: the ` - name==v` and ` + name==v` lines. A `-` and a `+` for one
  * name is one change (an upgrade, downgrade or swap); changes keep the order of first appearance.
+ * A package from a wheel, path or URL carries a ` (from <url>)` suffix, which is not kept.
  */
 export function parseDryRun(text: string): PackageChange[] {
   const changes = new Map<string, PackageChange>()
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*([-+])\s+(\S+?)==(\S+)\s*$/.exec(line)
+    const m = /^\s*([-+])\s+(\S+?)==(\S+)(?:\s+\(from .*\))?\s*$/.exec(line)
     if (!m) continue
     const change = changes.get(m[2]) ?? { name: m[2], from: null, to: null }
     if (m[1] === '-') change.from = m[3]
