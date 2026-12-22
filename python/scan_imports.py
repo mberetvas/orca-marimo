@@ -2,13 +2,15 @@
 
 Usage: <env>/bin/python -I scan_imports.py <notebook>...
 
-A missing module under another missing module (`dlt.sources` under `dlt`) folds into it, since
-one install covers both. Namespace packages (`google.cloud`, `azure.mgmt`, ...) are the exception:
+A missing module under a missing package (`dlt.sources` under `dlt`) folds into it, imported or
+not, since one install covers both. Namespace packages (`google.cloud`, `azure.mgmt`, ...) are the exception:
 no one install covers a namespace, so `from google.cloud import bigquery` is reported as
 `google.cloud.bigquery`, and a namespace is never a fold target. Prints one JSON object on stdout:
   {"python": "3.12.1",
    "missing": [{"module": "dlt", "top": "dlt",
                 "locations": [{"file": "/abs/nb.py", "line": 10}], "optional": false}]}
+Nothing else reaches stdout: finding a submodule imports its parent package, so whatever that
+prints goes to stderr.
 
 Standard library only, and no syntax newer than Python 3.8, so the version check below can run
 under an old interpreter. Exits non-zero with a message on the last line of stderr when it cannot
@@ -22,7 +24,11 @@ import sys
 MIN_PYTHON = (3, 10)  # sys.stdlib_module_names exists from 3.10
 OPTIONAL_ERRORS = ("ImportError", "ModuleNotFoundError")
 # Namespace packages: many unrelated distributions share them, so the imported name is the module.
-NAMESPACES = frozenset(("google", "google.cloud", "azure", "azure.mgmt"))
+NAMESPACES = frozenset(
+    ("google", "google.cloud", "azure", "azure.mgmt")
+    # The Azure groups src/core/aliases.ts knows: `azure.storage.blob` is its own package.
+    + ("azure.ai", "azure.data", "azure.keyvault", "azure.monitor", "azure.search", "azure.storage")
+)
 
 
 def fail(message):
@@ -114,13 +120,13 @@ def scan(paths):
 
     absent = [m for m in order if not importable(m)]
 
-    # `import dlt` and `from dlt.sources import x` need one install, so a missing module that
-    # sits under another missing module folds into it (the shortest missing prefix, never a namespace).
+    # `from dlt.sources import x` needs `dlt`, so a missing module under a missing package folds
+    # into it (the shortest prefix that cannot be imported, never a namespace).
     def parent_of(module):
         parts = module.split(".")
         for n in range(1, len(parts)):
             prefix = ".".join(parts[:n])
-            if prefix in absent and prefix not in NAMESPACES:
+            if prefix not in NAMESPACES and not importable(prefix):
                 return prefix
         return module
 
@@ -128,14 +134,17 @@ def scan(paths):
     merged = {}
     for module in absent:
         entry = merged.setdefault(parent_of(module), {"locations": [], "guarded": []})
-        entry["locations"] += found[module]["locations"]
-        entry["guarded"] += found[module]["guarded"]
+        for location, guarded in zip(found[module]["locations"], found[module]["guarded"]):
+            # Two submodules imported by one statement fold into one location.
+            if location in entry["locations"]:
+                i = entry["locations"].index(location)
+                entry["guarded"][i] = entry["guarded"][i] and guarded
+            else:
+                entry["locations"].append(location)
+                entry["guarded"].append(guarded)
 
     missing = []
-    for module in absent:
-        if module not in merged:
-            continue
-        entry = merged[module]
+    for module, entry in merged.items():
         pairs = sorted(
             zip(entry["locations"], entry["guarded"]),
             key=lambda pair: (files.get(pair[0]["file"], 0), pair[0]["line"]),
@@ -151,6 +160,17 @@ def scan(paths):
     return missing
 
 
+def claim_stdout():
+    """A private stream on the real stdout; from here on file descriptor 1 is stderr.
+
+    Works below `sys.stdout`, so it also catches C-level writes, child processes and exit hooks.
+    """
+    sys.stdout.flush()
+    out = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+    return out
+
+
 def main(argv):
     if tuple(sys.version_info[:2]) < MIN_PYTHON:
         fail(
@@ -159,9 +179,10 @@ def main(argv):
         )
     if not argv:
         fail("usage: scan_imports.py <notebook>...")
-    missing = scan(argv)
-    version = "%d.%d.%d" % tuple(sys.version_info[:3])
-    sys.stdout.write(json.dumps({"python": version, "missing": missing}) + "\n")
+    with claim_stdout() as out:
+        missing = scan(argv)
+        version = "%d.%d.%d" % tuple(sys.version_info[:3])
+        out.write(json.dumps({"python": version, "missing": missing}) + "\n")
 
 
 if __name__ == "__main__":

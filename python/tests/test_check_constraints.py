@@ -153,6 +153,44 @@ class CheckConstraintsTest(unittest.TestCase):
         self.assertTrue(self.violates(">2.0", "2.0.post1"))
         self.assertFalse(self.violates(">2.0", "2.0.1"))
 
+    def test_pre_post_and_dev_segments_order_as_pep_440(self):
+        ordered = [
+            "1.0.dev1", "1.0a1.dev1", "1.0a1", "1.0a1.post1", "1.0rc1", "1.0",
+            "1.0.post1.dev1", "1.0.post1", "1.0.post2",
+        ]
+        for low, high in zip(ordered, ordered[1:]):
+            a, b = cc.parse_version(low), cc.parse_version(high)
+            self.assertEqual((cc.compare(a, b), cc.compare(b, a)), (-1, 1), "%s < %s" % (low, high))
+
+    def test_implicit_numbers_and_lenient_spellings(self):
+        for a, b in [
+            ("1.0.post", "1.0.post0"), ("1.0-1", "1.0.post1"), ("1.0_rev_2", "1.0.post2"), ("1.0r3", "1.0.post3"),
+            ("1.0.dev", "1.0.dev0"), ("1.0-alpha", "1.0a0"), ("1.0.preview-2", "1.0rc2"), ("v1.0c1", "1.0rc1"),
+        ]:
+            self.assertEqual(cc.compare(cc.parse_version(a), cc.parse_version(b)), 0, "%s == %s" % (a, b))
+
+    def test_post_and_dev_numbers_count_in_specifiers(self):
+        for requires, version, broken in [
+            (">=1.0.post2", "1.0.post1", True),
+            ("==1.0.post1", "1.0.post2", True),
+            ("!=1.0.post1", "1.0.post2", False),
+            (">=1.0a1", "1.0a1.dev5", True),
+            (">1.0.post1", "1.0.post2", False),
+            ("<1.0.post2", "1.0.post1", False),
+            ("<1.0", "1.0.dev1", True),
+            (">1.0a1", "1.0a1.post1", True),
+            ("~=1.4.post2", "1.4.post1", True),
+            ("~=1.4.post2", "1.5", False),
+            ("==1.0.*", "1.0.post2.dev1", False),
+            ("==1.0.post1", "1.0.post1+cu121", False),
+        ]:
+            self.assertEqual(self.violates(requires, version), broken, "%s vs %s" % (requires, version))
+
+    def test_a_wildcard_after_a_suffix_is_refused(self):
+        for requires in ("==1.0a1.*", "!=1.0.post1.*"):
+            with self.assertRaises(ValueError):
+                cc.violated(requires, "1.0")
+
     def test_local_version_does_not_break_a_plain_equality(self):
         self.assertFalse(self.violates("==1.0", "1.0+cu121"))
         self.assertFalse(self.violates(">=1.0", "1.0+cu121"))

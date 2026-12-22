@@ -86,6 +86,45 @@ class ExtrasTest(unittest.TestCase):
         self.assertEqual(self.extras("app")["extras"][0]["installed"], 1)
 
 
+    def rec(self):
+        return next(e for e in self.extras("app")["extras"] if e["name"] == "rec")
+
+    def test_a_self_reference_needs_the_packages_of_its_extra(self):
+        self.dist(
+            "app",
+            "1.0",
+            ["rec", "sql", "sand_box"],
+            [
+                'app[sql]; extra == "rec"',
+                'app[Sand.Box]; extra == "rec"',
+                'duck; extra == "sql"',
+                'uvx; extra == "sand-box"',
+            ],
+        )
+        self.assertEqual(self.rec(), {"name": "rec", "requires": ["app", "app"], "installed": 0, "total": 2})
+        self.dist("duck", "1")
+        self.assertEqual(self.rec()["installed"], 1)
+        self.dist("uvx", "1")
+        self.assertEqual(self.rec()["installed"], 2)
+
+    def test_the_extras_of_another_distribution_are_followed_recursively(self):
+        self.dist("app", "1.0", ["rec"], ['pkg[x,y]; extra == "rec"'])
+        self.dist("pkg", "1", ["x", "y"], ['mid[z]; extra == "x"', 'why; extra == "y"'])
+        self.dist("why", "1")
+        self.dist("mid", "1", ["z"], ['deep; extra == "z"'])
+        self.assertEqual(self.rec()["installed"], 0)
+        self.dist("deep", "1")
+        self.assertEqual(self.rec()["installed"], 1)
+
+    def test_a_cycle_of_extras_ends(self):
+        self.dist("app", "1.0", ["rec"], ['a[x]; extra == "rec"'])
+        self.dist("a", "1", ["x"], ['b[y]; extra == "x"'])
+        self.dist("b", "1", ["y"], ['a[x]; extra == "y"', 'c; extra == "y"'])
+        self.assertEqual(self.rec()["installed"], 0)
+        self.dist("c", "1")
+        self.assertEqual(self.rec()["installed"], 1)
+
+
 class ExtrasScriptTest(unittest.TestCase):
     def run_script(self, *args):
         return subprocess.run([sys.executable, "-I", SCRIPT, *args], capture_output=True, text=True)

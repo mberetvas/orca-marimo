@@ -29,19 +29,26 @@ MIN_PYTHON = (3, 10)
 
 # --- versions (the same ordering as src/core/versions.ts) ---
 
-PRE_RANK = {"dev": 0, "a": 1, "alpha": 1, "b": 2, "beta": 2, "c": 3, "rc": 3, "pre": 3, "preview": 3}
+PRE_RANK = {"a": 1, "alpha": 1, "b": 2, "beta": 2, "c": 3, "rc": 3, "pre": 3, "preview": 3}
+DEV_ONLY = -1  # `1.0.dev1` sorts before `1.0a1`
 RELEASE = 50
-POST = 100
-# What may follow the release part (PEP 440, lenient about separators): a pre or dev release, a post release.
+NO_POST = -1
+NO_DEV = float("inf")
+FINAL = (RELEASE, 0, NO_POST, NO_DEV)
+# What may follow the release part (PEP 440, lenient about separators): a pre-release, a post release, a dev release.
 SUFFIX_RE = re.compile(
-    r"^(?:[._-]?(?P<pre>dev|alpha|beta|preview|pre|rc|a|b|c)[._-]?(?P<n>\d*))?"
-    r"(?P<post>[._-]?(?:post|rev|r)[._-]?\d*|-\d+)?(?:[._-]?dev[._-]?\d*)?$"
+    r"^(?:[._-]?(?P<pre>alpha|beta|preview|pre|rc|a|b|c)[._-]?(?P<pre_n>\d*))?"
+    r"(?P<post>[._-]?(?:post|rev|r)[._-]?(?P<post_n>\d*)|-(?P<post_bare>\d+))?"
+    r"(?P<dev>[._-]?dev[._-]?(?P<dev_n>\d*))?$"
 )
 LOCAL_RE = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)*$")
 
 
 def parse_version(text):
-    """(epoch, release tuple, (rank, number), local). Raises ValueError when there is no release part."""
+    """(epoch, release tuple, (pre rank, pre number, post, dev), local). Raises ValueError when unreadable.
+
+    The third item orders the suffixes of one release; a missing number counts as 0.
+    """
     text = text.strip().lower()
     if text.startswith("v"):
         text = text[1:]
@@ -61,12 +68,14 @@ def parse_version(text):
     parts = SUFFIX_RE.match(suffix)
     if not parts or (local and not LOCAL_RE.match(local)):
         raise ValueError("not a version: " + text)
-    tail = (RELEASE, 0)
+    post = int(parts.group("post_n") or parts.group("post_bare") or 0) if parts.group("post") else NO_POST
+    dev = int(parts.group("dev_n") or 0) if parts.group("dev") else NO_DEV
+    pre = (RELEASE, 0)
     if parts.group("pre"):
-        tail = (PRE_RANK[parts.group("pre")], int(parts.group("n")) if parts.group("n") else 0)
-    elif parts.group("post"):
-        tail = (POST, 0)
-    return epoch, release, tail, local
+        pre = (PRE_RANK[parts.group("pre")], int(parts.group("pre_n") or 0))
+    elif post == NO_POST and dev != NO_DEV:
+        pre = (DEV_ONLY, 0)
+    return epoch, release, pre + (post, dev), local
 
 
 def pad(release, n):
@@ -87,11 +96,12 @@ def compare(a, b):
 
 
 def is_pre(v):
-    return v[2][0] < RELEASE
+    """A pre-release or a development release."""
+    return v[2][0] < RELEASE or v[2][3] != NO_DEV
 
 
 def is_post(v):
-    return v[2][0] == POST
+    return v[2][2] != NO_POST
 
 
 def same_release(a, b):
@@ -110,6 +120,8 @@ def check_specifier(op, text, candidate):
         if op not in ("==", "!="):
             raise ValueError("wildcard with " + op)
         base = parse_version(text[:-2])
+        if base[2] != FINAL or base[3]:
+            raise ValueError("wildcard after a suffix")
         n = len(base[1])
         match = candidate[0] == base[0] and pad(candidate[1], n)[:n] == base[1]
         return match if op == "==" else not match
