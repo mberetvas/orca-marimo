@@ -9,6 +9,10 @@ no one install covers a namespace, so `from google.cloud import bigquery` is rep
   {"python": "3.12.1",
    "missing": [{"module": "dlt", "top": "dlt",
                 "locations": [{"file": "/abs/nb.py", "line": 10}], "optional": false}]}
+Imports beside the notebook are local code: `<name>.py`, or a folder `<name>/` that holds something
+importable. Imports in a `try` that catches an import error, or under `if TYPE_CHECKING:`, are
+guarded; a module imported only that way is `optional`.
+
 Nothing else reaches stdout: finding a submodule imports its parent package, so whatever that
 prints goes to stderr.
 
@@ -17,12 +21,16 @@ under an old interpreter. Exits non-zero with a message on the last line of stde
 scan (old Python, unreadable file, syntax error).
 """
 import ast
+import importlib.machinery
 import json
 import os
 import sys
 
 MIN_PYTHON = (3, 10)  # sys.stdlib_module_names exists from 3.10
 OPTIONAL_ERRORS = ("ImportError", "ModuleNotFoundError")
+# How far to look for code inside a sibling folder, which may be a large data folder.
+LOCAL_DEPTH = 3  # folder levels below the sibling folder
+LOCAL_ENTRIES = 10000  # directory entries read per sibling folder
 # Namespace packages: many unrelated distributions share them, so the imported name is the module.
 NAMESPACES = frozenset(
     ("google", "google.cloud", "azure", "azure.mgmt")
@@ -44,13 +52,30 @@ def catches_import_error(handler):
     return any(isinstance(n, ast.Name) and n.id in OPTIONAL_ERRORS for n in names)
 
 
+def is_type_checking(test, typing_names):
+    """`TYPE_CHECKING`, or `typing.TYPE_CHECKING` under any name `typing` was imported as."""
+    if isinstance(test, ast.Name):
+        return test.id == "TYPE_CHECKING"
+    return (
+        isinstance(test, ast.Attribute)
+        and test.attr == "TYPE_CHECKING"
+        and isinstance(test.value, ast.Name)
+        and test.value.id in typing_names
+    )
+
+
 def collect(tree):
     """Yield (module, line, guarded) for every absolute import in the tree.
 
     `guarded` is true when the import sits in the body of a `try` with a handler that catches an
-    import error. A handler, `else` or `finally` block is not guarded.
+    import error, or of an `if TYPE_CHECKING:`, which does not run. A handler, `else` or `finally`
+    block is not guarded by its statement.
     """
     try_types = tuple(t for t in (getattr(ast, "Try", None), getattr(ast, "TryStar", None)) if t)
+    typing_names = {"typing"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            typing_names.update(a.asname for a in node.names if a.name == "typing" and a.asname)
     stack = [(tree, False)]
     while stack:
         node, guarded = stack.pop()
@@ -71,13 +96,47 @@ def collect(tree):
                 stack.append((child, guarded or catches))
             for child in node.handlers + node.orelse + node.finalbody:
                 stack.append((child, guarded))
+        elif isinstance(node, ast.If) and is_type_checking(node.test, typing_names):
+            for child in node.body:
+                stack.append((child, True))
+            for child in node.orelse:
+                stack.append((child, guarded))
         else:
             for child in ast.iter_child_nodes(node):
                 stack.append((child, guarded))
 
 
+def holds_code(folder):
+    """True when a module file is in `folder`, or in a subfolder an import could reach.
+
+    Breadth first, so shallow code is found before the limits matter. A folder where the limits are
+    reached with nothing found does not count.
+    """
+    suffixes = tuple(importlib.machinery.all_suffixes())
+    budget = LOCAL_ENTRIES
+    level = [folder]
+    for _ in range(LOCAL_DEPTH + 1):
+        below = []
+        for current in level:
+            try:
+                with os.scandir(current) as entries:
+                    for entry in entries:
+                        if budget <= 0:
+                            return False
+                        budget -= 1
+                        if entry.name.endswith(suffixes) and entry.is_file():
+                            return True
+                        # `.venv`, `my-data` and `__pycache__` are not packages one can import.
+                        if entry.name.isidentifier() and entry.name != "__pycache__" and entry.is_dir():
+                            below.append(entry.path)
+            except OSError:
+                continue
+        level = below
+    return False
+
+
 def is_local(directory, top):
-    return os.path.isfile(os.path.join(directory, top + ".py")) or os.path.isdir(
+    return os.path.isfile(os.path.join(directory, top + ".py")) or holds_code(
         os.path.join(directory, top)
     )
 

@@ -268,6 +268,44 @@ class CheckConstraintsTest(unittest.TestCase):
         out = self.check("x==5")
         self.assertEqual((len(out["conflicts"]), out["unverifiable"]), (1, []))
 
+    def applies(self, marker, **env):
+        return cc.marker_applies(marker, dict(cc.marker_env(), **env))
+
+    def test_version_valued_markers_compare_as_versions(self):
+        self.assertTrue(self.applies('platform_release >= "20.0"', platform_release="100.1"))
+        self.assertFalse(self.applies('platform_release >= "20.0"', platform_release="9.1"))
+        self.assertTrue(self.applies('platform_release == "27.*"', platform_release="27.3.0"))
+        self.assertTrue(self.applies('"3.9" < implementation_version', implementation_version="3.10.1"))
+
+    def test_markers_that_are_not_versions_order_as_strings(self):
+        env = {"platform_release": "5.15.0-91-generic"}
+        self.assertTrue(self.applies('platform_release >= "5.0"', **env))
+        self.assertFalse(self.applies('platform_release < "5.0"', **env))
+        self.assertTrue(self.applies('platform_release == "5.15.0-91-generic"', **env))
+
+    def test_platform_release_marker_is_a_conflict_not_unverifiable(self):
+        self.dist("app", "1.0", 'x<1; platform_release >= "0"')
+        out = self.check("x==5")
+        self.assertEqual((len(out["conflicts"]), out["unverifiable"]), (1, []))
+
+    def test_implementation_version_is_in_the_environment(self):
+        release = "%d.%d.%d" % sys.implementation.version[:3]
+        self.assertTrue(cc.marker_env()["implementation_version"].startswith(release))
+
+    def test_a_decided_and_or_ignores_a_right_side_that_cannot_be_evaluated(self):
+        bad = ('weird_variable == "a"', 'os_name ~= "zzz"', '(weird_variable == "a" or os_name == "b")')
+        for right in bad:
+            self.assertFalse(self.applies('os_name == "zzz" and ' + right), right)
+            self.assertTrue(self.applies('os_name != "zzz" or ' + right), right)
+            for marker in ('os_name != "zzz" and ' + right, 'os_name == "zzz" or ' + right):
+                with self.assertRaises(ValueError, msg=marker):
+                    self.applies(marker)
+
+    def test_a_skipped_right_side_must_still_be_well_formed(self):
+        for marker in ('os_name == "zzz" and', 'os_name == "zzz" and (os_name == "a"'):
+            with self.assertRaises(ValueError, msg=marker):
+                self.applies(marker)
+
     # --- a corrupt distribution does not abort the check ---
 
     def corrupt(self, name, version):
