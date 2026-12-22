@@ -113,7 +113,7 @@ export function registerUpdateHandlers(orca: OrcaWorkerApi, deps: Deps): void {
 
   orca.panels.handle('updates.planUndo', async ({ envId }) => {
     const env = await modifiableEnv(deps, envId)
-    const { file, snapshot } = await writeUndoFile(deps, env)
+    const { file, snapshot, drops } = await writeUndoFile(deps, env)
     return savePlan(deps, {
       title: `Undo the last update of ${env.name}`,
       commands: [joinCommand(['uv', 'pip', 'install', '--no-config', '-p', env.path, '-r', file])],
@@ -122,7 +122,8 @@ export function registerUpdateHandlers(orca: OrcaWorkerApi, deps: Deps): void {
         'Packages added since then stay installed'
       ],
       envId: env.id,
-      kind: 'undo'
+      kind: 'undo',
+      ...(drops === undefined ? {} : { undoDrops: drops })
     } satisfies Omit<CommandPlan, 'id'>)
   })
 }

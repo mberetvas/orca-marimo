@@ -31,6 +31,18 @@ test('guessPackage names google-cloud-* packages from the module under google.cl
   assert.equal(guessPackage('google.cloud.storage.blob'), 'google-cloud-storage')
 })
 
+test('guessPackage drops the API version of a versioned google.cloud module', () => {
+  assert.equal(guessPackage('google.cloud.bigquery_storage_v1'), 'google-cloud-bigquery-storage')
+  assert.equal(guessPackage('google.cloud.aiplatform_v1.types'), 'google-cloud-aiplatform')
+  for (const v of ['v2', 'v1beta1', 'v1alpha', 'v1p1beta1']) {
+    assert.equal(guessPackage(`google.cloud.speech_${v}`), 'google-cloud-speech', v)
+  }
+  // Only a version suffix: a name that merely ends in a `v` word stays whole.
+  assert.equal(guessPackage('google.cloud.smart_tv'), 'google-cloud-smart-tv')
+  assert.equal(guessPackage('google.cloud.my_vault'), 'google-cloud-my-vault')
+  assert.equal(guessPackage('google.cloud.iap_v1x'), 'google-cloud-iap-v1x')
+})
+
 test('guessPackage names azure-* packages', () => {
   assert.equal(guessPackage('azure.identity'), 'azure-identity')
   assert.equal(guessPackage('azure.core.exceptions'), 'azure-core')
