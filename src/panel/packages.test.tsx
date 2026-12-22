@@ -2,7 +2,7 @@ import { assert, afterEach, hostError, mount, test, type TestPanel } from 'orca/
 import type { CommandPlan } from '../protocol'
 import * as panelModule from '../panel'
 import { requestPlan } from './plan'
-import { A, envHost, hostWith, INSTALLED, INSTALL_PLAN, NO_UPDATES, OPENED, PKGS, TABLE, timeoutOf } from './test-helpers'
+import { A, envHost, ENVS, hostWith, INSTALLED, INSTALL_PLAN, NO_UPDATES, OPENED, PKGS, TABLE, timeoutOf } from './test-helpers'
 
 let panel: TestPanel | undefined
 afterEach(async () => {
@@ -763,4 +763,81 @@ test('Packages tab: after a failed scan the default env sections work', async ()
   assert.equal(panel!.find({ type: 'Select', label: 'Env' })?.props.value, 'default')
   assert.deepEqual(panel!.rowsOf({ label: INSTALLED }), ['marimo', 'pandas'])
   assert.equal(panel!.find({ label: 'Refresh installed' })?.props.disabled, false)
+})
+
+// --- the pin box belongs to the picked package ---
+
+const pinValue = () => panel!.find({ type: 'Input', label: 'Pin to version' })?.props.value
+const typePin = async (name: string) => {
+  await panel!.selectRows({ label: INSTALLED }, [name])
+  await panel!.type({ label: 'Pin to version' }, '2.3.1', { replace: true })
+  assert.equal(pinValue(), '2.3.1')
+}
+
+test('Packages tab: the pin box empties when another row is picked or the pick leaves the list', async () => {
+  let packages = PKGS
+  await openEnvSections({ 'packages.installed': () => ({ packages }) })
+  await typePin('pandas')
+  await panel!.selectRows({ label: INSTALLED }, ['marimo'])
+  assert.equal(pinValue(), '')
+  assert.equal(isDisabled('pin'), true)
+  await typePin('pandas')
+  packages = [PKGS[0]!]
+  await panel!.press({ label: 'Refresh installed' })
+  assert.equal(pinValue(), '')
+})
+
+test('Packages tab: the pin box empties when another env or another notebook is chosen', async () => {
+  await openEnvSections()
+  await typePin('pandas')
+  await panel!.select({ type: 'Select', label: 'Env' }, 'default')
+  assert.equal(pinValue(), '')
+  await typePin('pandas')
+  await panel!.select({ type: 'Tabs' }, 'notebooks')
+  await panel!.selectRows({ label: TABLE }, ['/Users/me/proj/sub/b.py'])
+  await panel!.select({ type: 'Tabs' }, 'packages')
+  assert.equal(pinValue(), '')
+})
+
+// --- a chosen env that no longer exists ---
+
+test('Packages tab: a chosen env that was forgotten is dropped for the notebook env', async () => {
+  let envs = ENVS
+  const seen: unknown[] = []
+  await openEnvSections({
+    'envs.list': () => ({ envs, projectEnv: 'existing:cd' }),
+    'envs.forget': () => {
+      envs = ENVS.filter((e) => e.id !== 'existing:ab')
+      return { ok: true }
+    },
+    'packages.installed': (input: unknown) => (seen.push(input), { packages: PKGS })
+  })
+  await panel!.select({ type: 'Select', label: 'Env' }, 'existing:ab')
+  await panel!.select({ type: 'Tabs' }, 'environment')
+  await panel!.press({ testId: 'forget-existing:ab' })
+  await panel!.press({ testId: 'forget-confirm' })
+  await panel!.select({ type: 'Tabs' }, 'packages')
+  const select = panel!.find({ type: 'Select', label: 'Env' })
+  assert.equal(select?.props.value, 'existing:cd')
+  assert.ok(!(select?.props.options as { value: string }[]).some((o) => o.value === 'existing:ab'))
+  assert.deepEqual(seen.at(-1), { envId: 'existing:cd' })
+})
+
+test('Packages tab: confirming the removal of the chosen env while on the tab drops the choice', async () => {
+  const data = { id: 'data', name: 'data', path: '/h/envs/data', kind: 'plugin', allowChanges: false, marimoVersion: null }
+  let envs = [...ENVS, data]
+  await openEnvSections({
+    'envs.list': () => ({ envs, projectEnv: null }),
+    'envs.planRemove': () => ({ ...INSTALL_PLAN, id: 'r1', title: 'Remove env data', kind: 'remove-env' }),
+    'plan.run': () => {
+      envs = ENVS
+      return { terminalId: 't1' }
+    }
+  })
+  await panel!.select({ type: 'Select', label: 'Env' }, 'data')
+  await panel!.select({ type: 'Tabs' }, 'environment')
+  await panel!.press({ testId: 'remove-data' })
+  await panel!.select({ type: 'Tabs' }, 'packages')
+  await panel!.press({ text: 'Confirm' })
+  assert.equal(panel!.find({ type: 'Select', label: 'Env' })?.props.value, 'existing:cd')
 })

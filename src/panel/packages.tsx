@@ -20,7 +20,7 @@ import {
 import { normalizePackageName } from '../core/envs'
 import type { CommandPlan, InstalledPackage, OutdatedRow } from '../protocol'
 import { LONG_REQUEST_MS } from '../protocol'
-import { envChoices, isEnvLocked } from './environment'
+import { envChoices, isEnvGone, isEnvLocked } from './environment'
 import { activeTab, selectedNotebook } from './nav'
 import { loadExtras, renderExtrasSection } from './packages-extras'
 import { isScanning, loadMissing, missingEnvId, missingNotebook, MissingSection } from './packages-missing'
@@ -57,9 +57,33 @@ const envUndecided = () => read(chosenEnv) === null && read(selectedNotebook) !=
 /** The package whose extras are shown: the picked row of Installed, else marimo. */
 const extrasDist = () => read(picked) ?? 'marimo'
 
+/** Picks a row of Installed (or none). A typed pin version belongs to the package it was typed for. */
+function pickPackage(name: string | null): void {
+  if (name !== read(picked)) set(pinVersion, '')
+  set(picked, name)
+}
+
+/** Forgets what was picked, typed and shown for the env the sections acted on. */
+function leaveEnv(): void {
+  set(picked, null)
+  set(pinVersion, '')
+  resetEnvTools()
+  set(sectionError, null)
+}
+
+/** A chosen env that was removed or forgotten is dropped: the sections follow the notebook's env again. */
+function dropGoneEnvChoice(): void {
+  const chosen = read(chosenEnv)
+  if (chosen === null || !isEnvGone(chosen)) return
+  set(chosenEnv, null)
+  leaveEnv()
+}
+
 /** A manual env choice belongs to the notebook that was picked when it was made: another notebook follows its own env. */
 function forgetEnvChoiceOfOtherNotebook(): void {
-  if (missingNotebook() !== read(selectedNotebook)) set(chosenEnv, null)
+  if (missingNotebook() === read(selectedNotebook)) return
+  set(chosenEnv, null)
+  set(pinVersion, '')
 }
 
 /**
@@ -69,6 +93,7 @@ function forgetEnvChoiceOfOtherNotebook(): void {
  */
 export async function loadPackages(): Promise<void> {
   forgetEnvChoiceOfOtherNotebook()
+  dropGoneEnvChoice()
   if (read(selectedNotebook) === null || read(chosenEnv) !== null) {
     await Promise.all([loadMissing(), loadInstalled()])
     return
@@ -95,7 +120,7 @@ export async function loadInstalled(): Promise<void> {
   if (res.ok) {
     const keep = read(picked)
     if (keep !== null && !res.data.some((p) => p.name === keep)) {
-      set(picked, null)
+      pickPackage(null)
       void loadExtras(envId, 'marimo')
     }
   }
@@ -103,9 +128,7 @@ export async function loadInstalled(): Promise<void> {
 
 function chooseEnv(envId: string): void {
   set(chosenEnv, envId)
-  set(picked, null)
-  resetEnvTools()
-  set(sectionError, null)
+  leaveEnv()
   void loadInstalled()
 }
 
@@ -238,7 +261,7 @@ function EnvSections() {
           selected={pick !== null ? [pick] : []}
           onSelectionChange={({ keys }) => {
             const next = keys.length > 0 ? String(keys[0]) : null
-            set(picked, next)
+            pickPackage(next)
             if (!waiting) void loadExtras(envId, next ?? 'marimo')
           }}
         />

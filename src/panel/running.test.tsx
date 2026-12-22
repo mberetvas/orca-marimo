@@ -170,3 +170,26 @@ test('Running tab shows a failing list in a danger callout and an empty list as 
   await openRunning({ 'runtimes.list': () => ({ rows: [] }) })
   assert.equal(panel!.find({ type: 'EmptyState' })?.label, 'No marimo servers running')
 })
+
+for (const [button, request] of [['Open', 'runtime.reopen'], ['Stop', 'runtime.stop']] as const) {
+  test(`Running tab: a failed ${button} lists again, keeps the error and unselects a row that is gone`, async () => {
+    let rows = RUNNING
+    await openRunning({
+      'runtimes.list': () => ({ rows }),
+      [request]: () => {
+        rows = [RUNNING[1]!]
+        throw hostError('not_owned', 'The marimo on port 2718 is no longer running.')
+      }
+    })
+    await panel!.selectRows({ label: RUN_TABLE }, ['2718'])
+    await panel!.press({ text: button })
+    assert.deepEqual(panel!.rowsOf({ label: RUN_TABLE }), ['2719'])
+    assert.ok(panel!.summary().some((l) => l.includes('is no longer running')))
+    assert.equal(enabled('Open'), false)
+    assert.equal(enabled('Stop'), false)
+    // A server that later gets the same port is not selected.
+    rows = RUNNING
+    await panel!.press({ label: 'Refresh' })
+    assert.deepEqual(panel!.find({ label: RUN_TABLE })?.props.selected, [])
+  })
+}

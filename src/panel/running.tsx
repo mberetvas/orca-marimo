@@ -55,7 +55,9 @@ export function runtimeRowOf(r: RuntimeRow): TableRow {
 }
 
 export async function loadRunning(): Promise<void> {
-  await runningQuery.run(async () => (await plugin.request('runtimes.list', {})).rows)
+  const res = await runningQuery.run(async () => (await plugin.request('runtimes.list', {})).rows)
+  // A row that left the list takes its selection with it: a later server on the same port is not it.
+  if (res.ok && !res.data.some((r) => r.port === read(selected))) set(selected, null)
 }
 
 /** Loads the list now and again whenever the focused workspace changes. */
@@ -78,6 +80,8 @@ async function act(kind: 'open' | 'stop', row: RuntimeRow): Promise<void> {
     }
   } catch (e) {
     set(action, { busy: null, error: errorMessage(e) })
+    // The server can have died outside the panel: the worker then drops its record, so the row goes too.
+    await loadRunning()
   }
 }
 

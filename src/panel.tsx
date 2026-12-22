@@ -27,7 +27,10 @@ export default function Panel() {
           onConfirm={() =>
             void confirmPlan(plan, () => {
               if (plan.kind === 'env-create') resetCreateForm() // the env now exists; the form is for the next one
-              void Promise.all([loadEnvs(), loadStatus()])
+              void Promise.all([loadEnvs(), loadStatus()]).then(() => {
+                // The removed env can be the one chosen on the tab on screen.
+                if (plan.kind === 'remove-env' && read(activeTab) === 'packages') void loadPackages()
+              })
               if (plan.kind === 'copy' || plan.kind === 'repo-add' || plan.kind === 'git-init') {
                 void loadNotebooks() // a copy adds a notebook; the setup plans change what the library controls offer
                 void loadLibrary()

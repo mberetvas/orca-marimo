@@ -1,7 +1,10 @@
 import { assert, afterEach, hostError, mount, test, type TestPanel } from 'orca/testing'
 import type { CommandPlan } from '../protocol'
 import * as panelModule from '../panel'
-import { hostWith, LIB, LIB_STATUS, nb, NOTEBOOKS, TABLE, timeoutOf } from './test-helpers'
+import { set } from 'orca'
+import { activeTab } from './nav'
+import { loadPackages } from './packages'
+import { A, hostWith, LIB, LIB_STATUS, nb, NOTEBOOKS, TABLE, timeoutOf } from './test-helpers'
 
 let panel: TestPanel | undefined
 afterEach(async () => {
@@ -235,4 +238,47 @@ test('New notebook: when marimo fails to start, the file it created is listed an
   assert.deepEqual(panel.rowsOf({ label: 'Notebooks: Library' }), [`${LIB}/l.py`, `${LIB}/scratch.py`])
   assert.ok(runtimes > before)
   assert.ok(panel.findAll({ type: 'Callout' }).some((c) => c.text.includes('marimo did not start')))
+})
+
+test('New notebook: switching to Packages while marimo starts shows the new notebook scan, not the old rows', async () => {
+  const created = `${LIB}/scratch.py`
+  const scans: string[] = []
+  const planned: unknown[] = []
+  let during: unknown = 'not sampled'
+  const missingFor = (name: string) => ({
+    module: name,
+    guess: name,
+    pypi: `https://pypi.org/project/${name}/`,
+    optional: false,
+    locations: [{ file: A, line: 1 }]
+  })
+  panel = await mount(panelModule, {
+    host: libraryHost({
+      'notebooks.list': () => ({ notebooks: [NOTEBOOKS[0]!], truncated: false }),
+      'packages.missing': (input: { notebook: string }) => {
+        scans.push(input.notebook)
+        return { envId: 'default', mode: 'sandbox', missing: [missingFor(input.notebook === A ? 'dlt' : 'polars')] }
+      },
+      'packages.planInlineDep': (input: unknown) => (planned.push(input), { ...COPY_PLAN, kind: 'inline-dep' }),
+      'library.new': async () => {
+        // The user switches to Packages before marimo has started.
+        set(activeTab, 'packages')
+        void loadPackages()
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        during = [...scans]
+        return { path: created }
+      }
+    })
+  })
+  await panel.selectRows({ label: TABLE }, [A])
+  await panel.select({ label: 'Source' }, 'library')
+  await panel.type({ label: 'New notebook' }, 'scratch')
+  await panel.press({ text: 'New' })
+  await panel.settled()
+  assert.deepEqual(during, [A], 'the old notebook was scanned while marimo started')
+  assert.deepEqual(scans, [A, created])
+  assert.ok(panel.find({ type: 'Text', text: 'scratch.py' }))
+  assert.equal(panel.find({ testId: 'install-dlt' }), null)
+  await panel.press({ testId: 'install-polars' })
+  assert.deepEqual(planned, [{ notebook: created, packages: ['polars'] }])
 })
