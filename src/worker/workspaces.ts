@@ -37,10 +37,16 @@ export async function focusedWorkspaceId(deps: Deps): Promise<string | null> {
   return context?.workspaceId ?? null
 }
 
-/** The focused workspace, where plan terminals open; rejects `no_workspace` when none is focused. */
+/**
+ * The focused workspace, where plan terminals open; rejects `no_workspace` when none is focused or it is not
+ * a local one (plan commands name paths on this computer, so they must never run on a remote host).
+ */
 export async function targetWorkspace(deps: Deps): Promise<string> {
   const id = await focusedWorkspaceId(deps)
   if (!id) throw pluginError('no_workspace', 'Focus a workspace first')
+  if (!(await findWorkspace(deps, id))) {
+    throw pluginError('no_workspace', 'Focus a local workspace first: this runs on this computer, not on a remote host')
+  }
   return id
 }
 
@@ -71,7 +77,7 @@ export async function findWorkspace(deps: Deps, id: string): Promise<Workspace |
 
 /**
  * The workspace the notebook belongs to: the one named, else the deepest local one holding its path,
- * else the focused one. `id` is null when none of those exists.
+ * else the focused one if it is local. `id` is null when none of those exists.
  */
 export async function workspaceForNotebook(
   deps: Deps,
@@ -86,8 +92,9 @@ export async function workspaceForNotebook(
   const found = named ?? holding
   if (found) return { id: found.id, ws: found }
   // Only "nothing is focused" means no workspace; any other failure is a real error to show.
-  const id = await focusedWorkspaceId(deps)
-  return { id, ws: local.find((w) => w.id === id) ?? null }
+  const focused = await focusedWorkspaceId(deps)
+  const ws = local.find((w) => w.id === focused) ?? null
+  return { id: ws?.id ?? null, ws }
 }
 
 /** The library folder: the `libraryPath` setting (`~` expanded, no trailing slash) or the default. */

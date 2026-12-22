@@ -50,6 +50,10 @@ async function mount(
     results: {
       'terminal.create': { terminalId: 't1' },
       'workspace.readContext': { workspaceId: 'w1', branch: 'main', displayName: 'w', terminals: [] },
+      'workspace.list': {
+        workspaces: [{ id: 'w1', kind: 'worktree', name: 'w', project: 'p', projectId: 'p1', path: '/w', branch: 'main', hostId: 'local' }],
+        truncated: false
+      },
       ...opts.results
     },
     storage: { envs: [DATA], ...opts.storage } as never,
@@ -524,4 +528,31 @@ test('forget of an existing env (id with a colon) deletes only its undo files; a
   assert.deepEqual(await none.worker.request('envs.forget', { envId: 'existing:ab' }), { ok: true })
   assert.deepEqual(none.host.data().storage.envs, [])
   await none.worker.deactivate()
+})
+
+test('re-creating an env a running marimo uses is env_in_use, when planned and again when run', async () => {
+  const running = { envs: [DATA], runtimes: { '2718': runtime('data') } }
+  const planned = await mount({ storage: running, commands: LIVE })
+  await assert.rejects(planned.worker.request('envs.planCreate', { name: 'data' }), code('env_in_use'))
+  assert.equal(Object.keys(planned.host.data().storage).some((k) => k.startsWith('plans:')), false)
+  await planned.worker.deactivate()
+
+  // The server starts between the plan and Confirm.
+  const commands: Record<string, RunResult> = {}
+  const later = await mount({ commands })
+  const plan = (await later.worker.request('envs.planCreate', { name: 'data' })) as CommandPlan
+  assert.ok(plan.commands[0]!.includes("'--clear'"))
+  Object.assign(commands, LIVE)
+  await later.deps.orca.storage.set('runtimes', { '2718': runtime('data') } as never)
+  await assert.rejects(later.worker.request('plan.run', { id: plan.id }), code('env_in_use'))
+  assert.deepEqual(later.host.callsOf('terminal.create'), [])
+  assert.ok(later.host.data().storage[`plans:${plan.id}`])
+  await later.worker.deactivate()
+})
+
+test('re-creating an env is runtime_check_failed when ps or lsof cannot run', async () => {
+  const broken = { [PS_CMD]: { code: 1, stdout: '', stderr: 'no ps' } }
+  const { worker } = await mount({ storage: { envs: [DATA], runtimes: { '2718': runtime('data') } }, commands: broken })
+  await assert.rejects(worker.request('envs.planCreate', { name: 'data' }), code('runtime_check_failed'))
+  await worker.deactivate()
 })

@@ -280,3 +280,46 @@ test('prepareEnvForPlan validates before commit and applies state changes only o
 
   await worker.deactivate()
 })
+
+test('prepareEnvForPlan re-checks an env-create: a folder that appeared is refused, unless the record owns it', async () => {
+  const create: CommandPlan = {
+    id: 'p1',
+    title: 'Create',
+    commands: [],
+    warnings: [],
+    record: DATA,
+    kind: 'env-create'
+  }
+  const stranger = await setup({ files: { [`${DATA.path}/pyvenv.cfg`]: '' } })
+  await assert.rejects(prepareEnvForPlan(stranger.deps, create), code('exists'))
+  await stranger.worker.deactivate()
+
+  const own = await setup({ storage: { envs: [DATA] }, files: { [`${DATA.path}/pyvenv.cfg`]: '' } })
+  await prepareEnvForPlan(own.deps, create)
+  await own.worker.deactivate()
+})
+
+test('committing an env-create plan drops the undo snapshot and undo files, and keeps project choices', async () => {
+  const old = `${SNAPSHOT_DIR}/data-5.txt`
+  const other = `${SNAPSHOT_DIR}/data-2-5.txt`
+  const { host, worker, deps } = await setup({
+    storage: { envs: [DATA], projectEnvs: { p1: 'data' }, 'snapshot:data': { at: 5, freeze: 'old==1\n' } },
+    files: { [`${DATA.path}/pyvenv.cfg`]: '', [old]: 'old==1\n', [other]: 'keep==1\n' }
+  })
+  const prepared = await prepareEnvForPlan(deps, {
+    id: 'p1',
+    title: 'Create',
+    commands: [],
+    warnings: [],
+    record: DATA,
+    kind: 'env-create'
+  })
+  assert.notEqual(await loadSnapshot(deps, 'data'), null, 'kept until the terminal opened')
+  await prepared.commit()
+  assert.equal(await loadSnapshot(deps, 'data'), null)
+  assert.equal(await deps.fs.exists(old), false)
+  assert.equal(await deps.fs.exists(other), true)
+  assert.deepEqual(host.data().storage.envs, [DATA])
+  assert.deepEqual(host.data().storage.projectEnvs, { p1: 'data' })
+  await worker.deactivate()
+})

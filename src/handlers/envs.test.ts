@@ -244,9 +244,10 @@ test('envs.chooseForProject stores the choice, clears it with null and refuses a
 })
 
 const FOCUSED = { workspaceId: 'w1', branch: 'main', displayName: 'w', terminals: [] }
+const LOCAL_LIST = { workspaces: [{ id: 'w1', kind: 'worktree', name: 'w', project: 'p', projectId: 'p1', path: '/w', branch: 'main', hostId: 'local' }], truncated: false }
 
 test('plan.run opens the plan in a terminal of the focused workspace and records a created env', async () => {
-  const { host, worker } = await mount({ results: { 'workspace.readContext': FOCUSED } })
+  const { host, worker } = await mount({ results: { 'workspace.readContext': FOCUSED, 'workspace.list': LOCAL_LIST } })
   const plan = (await worker.request('envs.planCreate', { name: 'data' })) as CommandPlan
   assert.deepEqual(await worker.request('plan.run', { id: plan.id }), { terminalId: 't1' })
   const [call] = host.callsOf('terminal.create') as { workspaceId: string; title: string; command: string }[]
@@ -263,6 +264,17 @@ test('plan.run without a focused workspace rejects no_workspace and keeps the pl
   const plan = (await worker.request('envs.planCreate', { name: 'data' })) as CommandPlan
   await assert.rejects(worker.request('plan.run', { id: plan.id }), code('no_workspace'))
   assert.deepEqual(host.callsOf('terminal.create'), [])
+  assert.ok(host.data().storage[`plans:${plan.id}`])
+  await worker.deactivate()
+})
+
+test('plan.run with a remote workspace focused rejects no_workspace: no terminal, no record, plan kept', async () => {
+  const remote = { workspaces: [{ ...LOCAL_LIST.workspaces[0]!, hostId: 'ssh:box' }], truncated: false }
+  const { host, worker } = await mount({ results: { 'workspace.readContext': FOCUSED, 'workspace.list': remote } })
+  const plan = (await worker.request('envs.planCreate', { name: 'data' })) as CommandPlan
+  await assert.rejects(worker.request('plan.run', { id: plan.id }), code('no_workspace'))
+  assert.deepEqual(host.callsOf('terminal.create'), [])
+  assert.equal(host.data().storage.envs, undefined)
   assert.ok(host.data().storage[`plans:${plan.id}`])
   await worker.deactivate()
 })

@@ -7,9 +7,9 @@ import { shellQuote } from '../core/shell'
 import type { EnvRecord } from '../protocol'
 import type { Deps } from '../worker/deps'
 import {
+  assertCreatable,
   assertForgettable,
   assertRemovable,
-  assertUnlockedStoredEnv,
   envRoot,
   folderRemovable,
   forgetEnvState,
@@ -67,13 +67,9 @@ export function registerEnvHandlers(orca: OrcaWorkerApi, deps: Deps): void {
     }
 
     const path = `${await envRoot(deps)}/${name}`
-    const known = await assertUnlockedStoredEnv(deps, name)
-    // `--clear` wipes the folder, so it is only for the folder the plugin record already owns.
-    const recreate = known !== null && known.path === path
-    if (!recreate && (await deps.fs.exists(path))) {
-      throw pluginError('exists', `${path} already exists and the plugin did not create it`)
-    }
     const record: EnvRecord = { id: name, name, path, kind: 'plugin', allowChanges: false }
+    // `--clear` wipes the folder, so it is only for the folder the plugin record already owns.
+    const { recreate } = await assertCreatable(deps, record)
     return savePlan(deps, {
       title: `Create env ${name}`,
       commands: createEnvCommands(path, version, extra, recreate),

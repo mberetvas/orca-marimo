@@ -203,6 +203,11 @@ export async function forgetEnvState(deps: Deps, envId: string): Promise<void> {
     for (const [project, id] of Object.entries(raw)) if (id !== envId) map[project] = id
     await deps.orca.storage.set(PROJECT_KEY, map)
   }
+  await forgetUndoState(deps, envId)
+}
+
+/** Drops an env's undo point only: its stored snapshot and the undo files written from it. */
+async function forgetUndoState(deps: Deps, envId: string): Promise<void> {
   await deps.orca.storage.delete(snapshotKey(envId))
   await deleteUndoFiles(deps, envId)
 }
@@ -295,12 +300,32 @@ export async function assertForgettable(deps: Deps, envId: string): Promise<EnvR
   return env
 }
 
+// --- Create checks ---
+
+/**
+ * Whether `record` may be created, checked when the plan is made and again when it runs. `recreate` is true
+ * when the stored record with that id already owns the folder: it is then replaced, so no marimo may be using
+ * it. Otherwise the folder must not exist (the plugin did not create it).
+ */
+export async function assertCreatable(deps: Deps, record: EnvRecord): Promise<{ recreate: boolean }> {
+  const known = await assertUnlockedStoredEnv(deps, record.id)
+  if (known !== null && known.path === record.path) {
+    await assertNotInUse(deps, known)
+    return { recreate: true }
+  }
+  if (await deps.fs.exists(record.path)) {
+    throw pluginError('exists', `${record.path} already exists and the plugin did not create it`)
+  }
+  return { recreate: false }
+}
+
 // --- Plan execution lifecycle hook ---
 
 /**
- * Re-validates env invariants before a confirmed plan opens its terminal (removal safety, lock, and
- * upgrade undo snapshot), and returns `commit()` to apply the matching state changes once the terminal
- * has opened (store snapshot, upsert created record, or forget removed env state).
+ * Re-validates env invariants before a confirmed plan opens its terminal (removal safety, lock, create
+ * safety, and upgrade undo snapshot), and returns `commit()` to apply the matching state changes once the
+ * terminal has opened (store snapshot, upsert created record and drop its old undo point, or forget removed
+ * env state).
  */
 export async function prepareEnvForPlan(deps: Deps, plan: CommandPlan): Promise<{ commit: () => Promise<void> }> {
   let removing: string | null = null
@@ -310,14 +335,18 @@ export async function prepareEnvForPlan(deps: Deps, plan: CommandPlan): Promise<
     removing = plan.envId
   }
   if (plan.envId !== undefined) await modifiableEnv(deps, plan.envId)
-  if (plan.kind === 'env-create' && plan.record) await assertUnlockedStoredEnv(deps, plan.record.id)
+  if (plan.kind === 'env-create' && plan.record) await assertCreatable(deps, plan.record)
   const taken = plan.kind === 'upgrade' ? await captureSnapshot(deps, plan.envId) : null
 
   return {
     commit: async () => {
       if (taken) await saveSnapshot(deps, taken.envId, taken.snapshot)
       // No completion hook exists, so the env is recorded as the terminal starts.
-      if (plan.kind === 'env-create' && plan.record) await upsertEnv(deps, plan.record)
+      if (plan.kind === 'env-create' && plan.record) {
+        await upsertEnv(deps, plan.record)
+        // A new env: the old undo point is the previous env's freeze.
+        await forgetUndoState(deps, plan.record.id)
+      }
       if (removing !== null) await forgetEnvState(deps, removing)
     }
   }
