@@ -44,11 +44,46 @@ export function parseLsof(text: string): Map<number, number[]> {
   return ports
 }
 
-/** The notebook a marimo command line names: its last non-flag argument ending in `.py`, else null. */
+/** marimo flags whose value is the next word (the `--flag=value` form is one word and needs no entry). */
+const VALUE_FLAGS = new Set([
+  '-p',
+  '--port',
+  '--host',
+  '--proxy',
+  '--base-url',
+  '--token-password',
+  '--token-password-file',
+  '--allow-origins',
+  '--session-ttl',
+  '--timeout'
+])
+
+/**
+ * The notebook a marimo command line names, or null. `ps` does not quote arguments, so a path with spaces
+ * is put together again: it ends at the last word ending in `.py`, and starts at the first word beginning
+ * with `/` after the flag (and its value) before it, or right after that flag when there is none (a relative
+ * path). Words after `--` belong to the notebook itself. Still ambiguous: a path with a word that starts
+ * with `-` and a letter; a relative path with a word that starts with `/`; a value of a flag not listed
+ * above, or of a path with spaces, before a relative path; an argument of `marimo run` ending in `.py`.
+ */
 function notebookOf(args: string): string | null {
-  const after = args.slice(args.search(SERVER))
-  const tokens = after.split(/\s+/).filter((t) => t !== '' && !t.startsWith('-') && t.endsWith('.py'))
-  return tokens.length > 0 ? tokens[tokens.length - 1] : null
+  const command = SERVER.exec(args)
+  if (!command) return null
+  const after = args.slice(command.index + command[0].length).split(/\s--(?=\s|$)/)[0]
+  const words = [...after.matchAll(/\S+/g)].map((m) => ({ text: m[0], at: m.index, end: m.index + m[0].length }))
+  const isFlag = (word: string) => /^--?[A-Za-z]/.test(word)
+  let last = words.length - 1
+  while (last >= 0 && (isFlag(words[last].text) || !words[last].text.endsWith('.py'))) last--
+  if (last < 0) return null
+  let first = last
+  while (first > 0 && !isFlag(words[first - 1].text)) first--
+  const flag = words[first - 1]?.text
+  // `--sandbox` takes `uv` in some marimo versions and nothing in others.
+  if (first < last && flag !== undefined && (VALUE_FLAGS.has(flag) || (flag === '--sandbox' && words[first].text === 'uv'))) {
+    first++
+  }
+  const absolute = words.slice(first, last + 1).find((w) => w.text.startsWith('/'))
+  return after.slice((absolute ?? words[first]).at, words[last].end)
 }
 
 export interface LiveServer {

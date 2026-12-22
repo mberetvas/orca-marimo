@@ -28,8 +28,8 @@ const LSOF = await fixture('lsof.txt')
 
 const RUN_DIR = '/home/u/.orca-marimo/run'
 const QUIET = '/home/u/.orca-marimo/empty'
-const URL_2718 = 'http://localhost:2718/?access_token=tok'
-const PLAIN_2718 = 'http://localhost:2718/'
+const URL_2718 = 'http://127.0.0.1:2718/?access_token=tok'
+const PLAIN_2718 = 'http://127.0.0.1:2718/'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const FILE_2718 = `${RUN_DIR}/2718.open.html`
 const FILE_2797 = `${RUN_DIR}/2797.open.html`

@@ -42,15 +42,15 @@ test('findFreePort gives up after the given number of tries', async () => {
 })
 
 test('parseMarimoUrl reads the URL line of real marimo output', async () => {
-  const expected = 'http://localhost:2799/?access_token=spiketoken123'
+  const expected = 'http://127.0.0.1:2799/?access_token=spiketoken123'
   assert.equal(parseMarimoUrl(await lines('marimo-headless-start.txt'), 'spiketoken123', 2799), expected)
   assert.equal(parseMarimoUrl(await lines('marimo-headless-start-tty.txt'), 'spiketoken123', 2799), expected)
 })
 
 test('parseMarimoUrl builds the canonical form: a slash before the query, whether or not marimo printed one', () => {
-  assert.equal(parseMarimoUrl(['URL: http://localhost:2718?access_token=tk'], 'tk', 2718), 'http://localhost:2718/?access_token=tk')
-  assert.equal(parseMarimoUrl(['URL: http://localhost:2718/?access_token=tk'], 'tk', 2718), 'http://localhost:2718/?access_token=tk')
-  assert.equal(parseMarimoUrl(['URL: http://localhost:2718/'], 'tk', 2718), 'http://localhost:2718/?access_token=tk')
+  assert.equal(parseMarimoUrl(['URL: http://localhost:2718?access_token=tk'], 'tk', 2718), 'http://127.0.0.1:2718/?access_token=tk')
+  assert.equal(parseMarimoUrl(['URL: http://localhost:2718/?access_token=tk'], 'tk', 2718), 'http://127.0.0.1:2718/?access_token=tk')
+  assert.equal(parseMarimoUrl(['URL: http://localhost:2718/'], 'tk', 2718), 'http://127.0.0.1:2718/?access_token=tk')
 })
 
 test('parseMarimoUrl returns null without a URL: line', () => {
@@ -64,20 +64,20 @@ test('parseMarimoUrl ignores a shell banner and finds a later URL line', () => {
 })
 
 test('parseMarimoUrl adds a missing token with ? or &', () => {
-  assert.equal(parseMarimoUrl(['URL: http://localhost:2718'], 'tk', 2718), 'http://localhost:2718/?access_token=tk')
-  assert.equal(parseMarimoUrl(['URL: http://localhost:2718/?x=1'], 'tk', 2718), 'http://localhost:2718/?x=1&access_token=tk')
+  assert.equal(parseMarimoUrl(['URL: http://localhost:2718'], 'tk', 2718), 'http://127.0.0.1:2718/?access_token=tk')
+  assert.equal(parseMarimoUrl(['URL: http://localhost:2718/?x=1'], 'tk', 2718), 'http://127.0.0.1:2718/?x=1&access_token=tk')
 })
 
 test('parseMarimoUrl completes a token cut short by a wrapped terminal line', () => {
   assert.equal(
     parseMarimoUrl(['  ➜  URL: http://localhost:2718?access_token=abcd', 'efgh'], 'abcdefgh', 2718),
-    'http://localhost:2718/?access_token=abcdefgh'
+    'http://127.0.0.1:2718/?access_token=abcdefgh'
   )
 })
 
 test('parseMarimoUrl skips a banner URL on another port and returns the line on the chosen port', () => {
   const out = ['  URL: http://localhost:9999', '  ➜  URL: http://localhost:2718?access_token=t']
-  assert.equal(parseMarimoUrl(out, 't', 2718), 'http://localhost:2718/?access_token=t')
+  assert.equal(parseMarimoUrl(out, 't', 2718), 'http://127.0.0.1:2718/?access_token=t')
 })
 
 test('parseMarimoUrl returns null when the only URL is on another port', () => {

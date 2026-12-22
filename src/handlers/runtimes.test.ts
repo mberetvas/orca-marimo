@@ -169,11 +169,14 @@ test('runtime.stop closes the terminal, deletes the token file and the record, a
   await worker.deactivate()
 })
 
-test('runtime.stop still cleans up when the terminal is already closed and the server is gone', async () => {
+test('runtime.stop still cleans up when the terminal is already closed and the server exits with it', async () => {
+  let open = true
+  const run: Deps['run'] = { run: async () => ok(open ? PS : '    1 /sbin/launchd\n') }
   const { host, worker, deps } = await mount({
-    commands: { [PS_CMD]: ok('    1 /sbin/launchd\n') },
+    overrides: { run },
     results: {
       'terminal.close': () => {
+        open = false
         throw hostError('action_failed', 'terminal not found')
       }
     }
@@ -288,6 +291,38 @@ test('runtime.stop: a refused terminal.close while the server still runs rejects
     worker.request('runtime.stop', { port: 2797 }),
     (e: unknown) => /Could not stop marimo on port 2797: .*not allowed.*Close its terminal yourself\./.test((e as Error).message)
   )
+  assert.deepEqual(Object.keys(stored(host)!), ['2797'])
+  assert.equal(await deps.fs.exists(OWNED.tokenFile), true)
+  await worker.deactivate()
+})
+
+test('runtime.stop leaves the terminal alone when marimo has exited, and cleans up', async () => {
+  const { host, worker, deps } = await mount({ commands: { [PS_CMD]: ok('    1 /sbin/launchd\n  9 /usr/bin/vim notes.txt\n') } })
+  assert.deepEqual(await worker.request('runtime.stop', { port: 2797 }), { ok: true })
+  assert.deepEqual(host.callsOf('terminal.close'), [])
+  assert.equal(await deps.fs.exists(OWNED.tokenFile), false)
+  assert.deepEqual(stored(host), {})
+  await worker.deactivate()
+})
+
+test('runtime.stop closes the terminal of a server that is still starting, without asking lsof', async () => {
+  const starting = `  7 /e/bin/marimo edit --port 2797 --token-password-file ${OWNED.tokenFile} /w/a.py\n`
+  const { host, worker, deps } = await mount({
+    commands: { [PS_CMD]: ok(starting), [LSOF_CMD]: { code: 127, stdout: '', stderr: 'command not found' } }
+  })
+  await worker.request('runtime.stop', { port: 2797 })
+  assert.deepEqual(host.callsOf('terminal.close'), [{ terminalId: 't1' }])
+  assert.deepEqual(deps.ran, [PS_CMD])
+  await worker.deactivate()
+})
+
+test('runtime.stop closes and forgets nothing when ps cannot run', async () => {
+  const { host, worker, deps } = await mount({ commands: { [PS_CMD]: { code: 127, stdout: '', stderr: 'command not found' } } })
+  await assert.rejects(
+    worker.request('runtime.stop', { port: 2797 }),
+    /Could not stop marimo on port 2797: Could not list processes: command not found\. Close its terminal yourself\./
+  )
+  assert.deepEqual(host.callsOf('terminal.close'), [])
   assert.deepEqual(Object.keys(stored(host)!), ['2797'])
   assert.equal(await deps.fs.exists(OWNED.tokenFile), true)
   await worker.deactivate()

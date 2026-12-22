@@ -117,7 +117,7 @@ test('reconcile: a stored port that is live is owned and carries the stored url'
 test('reconcile: a live server nobody stored is foreign, with no url and the notebook from its arguments', () => {
   const { rows, keep } = reconcile({}, [live(81451, 2798, '/e/bin/python3 /e/bin/marimo edit --headless --port 2798 --no-token /tmp/My Dir/b.py')], NOW)
   assert.deepEqual(rows, [
-    { port: 2798, pid: 81451, notebook: 'Dir/b.py', owned: false, url: null, terminalId: null, startedAt: null, state: 'running' }
+    { port: 2798, pid: 81451, notebook: '/tmp/My Dir/b.py', owned: false, url: null, terminalId: null, startedAt: null, state: 'running' }
   ])
   assert.deepEqual(keep, {})
   assert.equal(reconcile({}, [live(1, 3000, '/e/bin/marimo run --port 3000')], NOW).rows[0].notebook, null)
@@ -193,4 +193,21 @@ test('reconcile: a stored server whose process exists but does not listen stays 
   // A shell that merely carries the command line is not the server.
   const shell = [{ args: `/bin/sh -c marimo edit --token-password-file ${s.tokenFile}` }]
   assert.deepEqual(reconcile({ '2718': s }, [], NOW, shell).keep, {})
+})
+
+test('reconcile: a foreign notebook path with spaces comes out whole', () => {
+  const notebook = (args: string) => reconcile({}, [live(1, 3000, `/e/bin/marimo ${args}`)], NOW).rows[0].notebook
+  const nb = '/Users/me/Orca Marimo/notebooks/a.py'
+  assert.equal(notebook(`edit --headless --port 3000 --no-token ${nb}`), nb)
+  assert.equal(notebook(`edit ${nb}`), nb)
+  assert.equal(notebook(`edit --port=3000 ${nb} --headless`), nb)
+  assert.equal(notebook('edit --headless --sandbox uv /w/My  analysis.py'), '/w/My  analysis.py')
+  assert.equal(notebook('edit --token-password-file /Users/J Doe/run/1.token /w/a b.py'), '/w/a b.py')
+  assert.equal(notebook('edit /w/Notes - 2024/a.py'), '/w/Notes - 2024/a.py')
+  assert.equal(notebook('edit --no-token My analysis.py'), 'My analysis.py')
+  assert.equal(notebook('edit --port 3000 My analysis.py --headless'), 'My analysis.py')
+  assert.equal(notebook('edit --sandbox My analysis.py'), 'My analysis.py')
+  assert.equal(notebook('edit Orca Marimo/notebooks/a.py'), 'Orca Marimo/notebooks/a.py')
+  assert.equal(notebook('run --port 3000 /w/app one.py -- --input data.py'), '/w/app one.py')
+  assert.equal(notebook('edit --port 3000 --headless /w/dir'), null)
 })

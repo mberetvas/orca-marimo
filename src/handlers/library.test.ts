@@ -16,8 +16,8 @@ const fixture = await nodeFs.readText(
   fileURLToPath(new URL('../../test/fixtures/marimo-headless-start.txt', import.meta.url))
 )
 const MARIMO_LINES = fixture.replaceAll('2799', '2718').replaceAll('spiketoken123', 'tok').split('\n')
-const URL_2718 = 'http://localhost:2718/?access_token=tok'
-const PLAIN_2718 = 'http://localhost:2718/'
+const URL_2718 = 'http://127.0.0.1:2718/?access_token=tok'
+const PLAIN_2718 = 'http://127.0.0.1:2718/'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const TOKEN_FILE = '/home/u/.orca-marimo/run/2718.token'
 const LIB = '/home/u/Orca Marimo/notebooks'

@@ -1,12 +1,13 @@
 // Direct unit tests for the runtime-manager seam: single-pass preflight, ownership reconciliation,
 // secret-file lifecycle (`.token` + `.open.html`), and per-Deps redirect timer isolation.
 import type { OrcaWorkerApi } from 'orca/worker'
+import { createServer } from 'node:net'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import { joinCommand } from '../core/shell'
 import { NB } from '../core/test-fixtures'
 import type { StoredRuntime } from '../protocol'
 import { activateWith } from '../worker'
-import type { Deps } from './deps'
+import { isPortFree, type Deps } from './deps'
 import { fakeDeps } from './fake-deps'
 import type { RunResult } from './runner'
 import {
@@ -26,7 +27,7 @@ const RUN_DIR = '/home/u/.orca-marimo/run'
 const DEFAULT_MARIMO = '/home/u/.orca-marimo/envs/default/bin/marimo'
 const TOKEN_2718 = `${RUN_DIR}/2718.token`
 const OPEN_2718 = `${RUN_DIR}/2718.open.html`
-const URL_2718 = 'http://localhost:2718/?access_token=tok'
+const URL_2718 = 'http://127.0.0.1:2718/?access_token=tok'
 const PS_CMD = joinCommand(['/bin/ps', '-axo', 'pid=,args='])
 const LSOF_CMD = joinCommand(['/usr/sbin/lsof', '-nP', '-iTCP', '-sTCP:LISTEN', '-Fpn'])
 const TAB_2718 = joinCommand(['/orca/bin/orca', 'tab', 'create', '--url', URL_2718, '--worktree', 'path:/w', '--json'])
@@ -206,4 +207,34 @@ test('redirect cleanup timers are isolated per Deps instance and sweepOpenFiles 
 
   await a.worker.deactivate()
   await b.worker.deactivate()
+})
+
+test('isPortFree: a port held on any loopback or wildcard address is busy, and the probe leaves no listener', async () => {
+  /** A listener on `host:port`, or null when it cannot listen there. */
+  const hold = (port: number, host: string) =>
+    new Promise<ReturnType<typeof createServer> | null>((resolve) => {
+      const server = createServer()
+      server.once('error', () => resolve(null))
+      server.listen({ port, host, ipv6Only: host.includes(':') }, () => resolve(server))
+    })
+  let port = 47_318
+  while (!(await isPortFree(port))) port++
+
+  for (const host of ['127.0.0.1', '::1', '0.0.0.0', '::']) {
+    // Also proves the earlier probes closed their listeners.
+    const server = await hold(port, host)
+    if (server === null) {
+      assert.ok(host.includes(':'), `could not listen on ${host}`)
+      continue
+    }
+    assert.equal(await isPortFree(port), false, host)
+    await new Promise<void>((r) => server.close(r))
+    assert.equal(await isPortFree(port), true, host)
+  }
+})
+
+test('isPortFree: a missing address family is not a busy port; any other listen error is', async () => {
+  const without = (code: string) => async (_port: number, host: string) => (host.includes(':') ? code : null)
+  for (const code of ['EADDRNOTAVAIL', 'EAFNOSUPPORT']) assert.equal(await isPortFree(2718, without(code)), true, code)
+  for (const code of ['EADDRINUSE', 'EACCES']) assert.equal(await isPortFree(2718, without(code)), false, code)
 })

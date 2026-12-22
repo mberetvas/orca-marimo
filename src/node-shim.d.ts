@@ -50,8 +50,8 @@ declare module 'node:fs/promises' {
 }
 declare module 'node:net' {
   export function createServer(): {
-    once(event: 'error', listener: () => void): unknown
-    listen(port: number, host: string, listener: () => void): unknown
+    once(event: 'error', listener: (error: { code?: string }) => void): unknown
+    listen(options: { port: number; host: string; ipv6Only?: boolean }, listener: () => void): unknown
     close(callback: () => void): unknown
   }
 }
