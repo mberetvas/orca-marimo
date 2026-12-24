@@ -19,8 +19,8 @@ import {
 } from '../worker/workspaces'
 import { prepareLaunch, startNotebook } from '../worker/runtime-manager'
 
-/** The smallest notebook marimo accepts: one empty cell. */
-const NEW_NOTEBOOK = `import marimo
+/** The smallest notebook marimo accepts: one empty cell. `templates/notebook.py` (Orca's + menu) is the same text. */
+export const NEW_NOTEBOOK = `import marimo
 
 app = marimo.App()
 

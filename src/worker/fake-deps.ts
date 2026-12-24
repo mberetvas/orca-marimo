@@ -147,3 +147,9 @@ export function fakeDeps(
   }
   return deps
 }
+
+/** Plays the end of a confirmed plan's terminal command: `words` is what it wrote to its result file. */
+export async function finishRun(deps: Deps, id: string, words: string[], removes?: string): Promise<void> {
+  if (removes !== undefined) await deps.fs.remove(removes)
+  await deps.fs.writeText(`${deps.home}/.orca-marimo/results/${id}`, words.map((w) => `${w}\n`).join(''))
+}

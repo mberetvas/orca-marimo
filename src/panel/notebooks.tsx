@@ -23,6 +23,7 @@ import {
 } from 'orca'
 import type { NotebookInfo, NotebookSource } from '../protocol'
 import { LONG_REQUEST_MS } from '../protocol'
+import { VenvOffer } from './environment'
 import { CopyToLibraryButton, LibraryTools, loadLibrary } from './library'
 import { activeTab, selectedNotebook as selected } from './nav'
 import { OpenInSelect } from './open-in'
@@ -311,6 +312,7 @@ export function NotebooksTab() {
         </Row>
       </Box>
       <OpenStatus />
+      <VenvOffer whenUnset />
       <LibraryTools picked={picked} inLibraryView={showsLibrary(read(source))} onChanged={() => void loadNotebooks()} />
       {state.loading && notebooks.length === 0 && state.error === null ? (
         <Skeleton shape="text" lines={3} label="Loading notebooks" />

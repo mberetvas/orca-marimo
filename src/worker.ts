@@ -4,6 +4,7 @@
 // The worker's cwd is `/`: always use absolute paths.
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
+import { registerCommands } from './handlers/commands'
 import { registerEnvHandlers } from './handlers/envs'
 import { registerExtrasHandlers } from './handlers/extras'
 import { registerLibraryHandlers } from './handlers/library'
@@ -26,6 +27,7 @@ export function activateWith(orca: OrcaWorkerApi, deps: Deps): void {
   registerUpdateHandlers(orca, deps)
   registerExtrasHandlers(orca, deps)
   registerLibraryHandlers(orca, deps)
+  registerCommands(orca, deps)
 }
 
 export default function activate(orca: OrcaWorkerApi): void {

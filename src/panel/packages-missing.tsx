@@ -76,12 +76,16 @@ const pypiOf = (m: MissingPackage) => {
   return name === undefined ? m.pypi : `https://pypi.org/project/${encodeURIComponent(name)}/`
 }
 
-async function install(m: MissingPackage): Promise<void> {
+/** The packages "Install all" takes: every required import with a name to install, each name once. */
+const requiredNames = (missing: MissingPackage[]): string[] => [
+  ...new Set(missing.filter((m) => !m.optional).map((m) => typed(m).trim()).filter((n) => n !== ''))
+]
+
+async function install(packages: string[]): Promise<void> {
   const state = missingQuery.read()
   // The rows belong to the scanned notebook: nothing is installed for them once another one is selected.
   if (state.key === null || state.key !== read(selectedNotebook) || state.data.envId === null) return
   set(actionError, null)
-  const packages = [typed(m)]
   try {
     const { key: notebook, data } = state
     await requestPlan(() =>
@@ -129,7 +133,7 @@ function MissingRow(props: { m: MissingPackage; locked: boolean }) {
           tone="accent"
           size="sm"
           disabled={locked || isPlanPreparing() || typed(m).trim() === ''}
-          onPress={() => void install(m)}
+          onPress={() => void install([typed(m)])}
         >
           Install
         </Button>
@@ -162,6 +166,7 @@ export function MissingSection(props: { onRescan: () => void }) {
   const error = current ? read(actionError) : null
   // A sandbox installs into the notebook's own script, so no env lock applies to it.
   const locked = mode === 'env' && envId !== null && isEnvLocked(envId)
+  const all = requiredNames(missing)
   if (notebook === null) {
     return (
       <Box border background="card" padding="sm" radius="md" gap="xs">
@@ -218,6 +223,22 @@ export function MissingSection(props: { onRescan: () => void }) {
         <Text muted size="xs">
           This notebook has inline dependencies: Install adds the package to the notebook file.
         </Text>
+      ) : null}
+      {all.length > 1 ? (
+        <Row gap="sm" align="center" justify="between" wrap>
+          <Text muted size="xs">
+            {missing.some((m) => m.optional) ? 'Check the names first. Optional imports are left out.' : 'Check the names first.'}
+          </Text>
+          <Button
+            key="install-all"
+            tone="accent"
+            size="sm"
+            disabled={locked || state.loading || isPlanPreparing()}
+            onPress={() => void install(all)}
+          >
+            {`Install all (${all.length})`}
+          </Button>
+        </Row>
       ) : null}
       {missing.map((m) => (
         <MissingRow key={m.module} m={m} locked={locked} />

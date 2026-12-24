@@ -826,12 +826,18 @@ test('Packages tab: a chosen env that was forgotten is dropped for the notebook 
 test('Packages tab: confirming the removal of the chosen env while on the tab drops the choice', async () => {
   const data = { id: 'data', name: 'data', path: '/h/envs/data', kind: 'plugin', allowChanges: false, marimoVersion: null }
   let envs = [...ENVS, data]
+  let ran = false
   await openEnvSections({
     'envs.list': () => ({ envs, projectEnv: null }),
     'envs.planRemove': () => ({ ...INSTALL_PLAN, id: 'r1', title: 'Remove env data', kind: 'remove-env' }),
     'plan.run': () => {
-      envs = ENVS
+      ran = true
       return { terminalId: 't1' }
+    },
+    'plan.wait': () => {
+      if (!ran) return { runs: [] }
+      envs = ENVS // rm has finished: the worker forgot the env
+      return { runs: [{ id: 'r1', title: 'Remove env data', kind: 'remove-env', state: 'ok', message: null }] }
     }
   })
   await panel!.select({ type: 'Select', label: 'Env' }, 'data')
@@ -840,4 +846,89 @@ test('Packages tab: confirming the removal of the chosen env while on the tab dr
   await panel!.select({ type: 'Tabs' }, 'packages')
   await panel!.press({ text: 'Confirm' })
   assert.equal(panel!.find({ type: 'Select', label: 'Env' })?.props.value, 'existing:cd')
+})
+
+// --- Install all, and what happens when a command ends ---
+
+const miss = (module: string, extra: Record<string, unknown> = {}) => ({
+  module,
+  guess: module,
+  pypi: `https://pypi.org/project/${module}/`,
+  optional: false,
+  locations: [{ file: A, line: 1 }],
+  ...extra
+})
+
+test('Install all plans every required name once, edited names included, in one plan', async () => {
+  const planned: unknown[] = []
+  await openPackages(
+    { 'packages.planInstall': (input: unknown) => (planned.push(input), INSTALL_PLAN) },
+    { envId: 'existing:cd', mode: 'env', missing: [DLT, miss('polars'), miss('polars_x', { guess: 'polars' }), miss('ns', { guess: '' }), CV2] }
+  )
+  await panel!.type({ label: 'Package for dlt' }, 'dlt[duckdb]', { replace: true })
+  await panel!.press({ text: 'Install all (2)' })
+  assert.deepEqual(planned, [{ envId: 'existing:cd', packages: ['dlt[duckdb]', 'polars'] }])
+  assert.ok(panel!.find({ type: 'Card' }), 'the plan is shown, nothing ran')
+  assert.deepEqual(panel!.warnings, [])
+})
+
+test('Install all of a sandbox notebook edits its inline dependencies', async () => {
+  const planned: unknown[] = []
+  await openPackages(
+    { 'packages.planInlineDep': (input: unknown) => (planned.push(input), { ...INSTALL_PLAN, kind: 'inline-dep' }) },
+    { envId: 'default', mode: 'sandbox', missing: [DLT, miss('polars')] }
+  )
+  await panel!.press({ testId: 'install-all' })
+  assert.deepEqual(planned, [{ notebook: A, packages: ['dlt', 'polars'] }])
+})
+
+test('Install all is not offered for one required import, and is off for a locked env', async () => {
+  await openPackages()
+  assert.equal(panel!.find({ testId: 'install-all' }), null)
+  await panel!.unmount()
+  await openPackages({}, { envId: 'existing:ab', mode: 'env', missing: [DLT, miss('polars')] } as never)
+  assert.equal(panel!.find({ testId: 'install-all' })?.props.disabled, true)
+})
+
+test('when an install ends the panel says so and scans again without a press', async () => {
+  let missing: unknown[] = [DLT]
+  const dismissed: unknown[] = []
+  const answers = [
+    [{ id: 'i1', title: 'Install dlt', kind: 'install', state: 'running', message: null }],
+    [{ id: 'i1', title: 'Install dlt', kind: 'install', state: 'ok', message: null }]
+  ]
+  let started = false
+  await openPackages({
+    'packages.missing': () => ({ envId: 'existing:cd', mode: 'env', missing }),
+    'packages.planInstall': () => INSTALL_PLAN,
+    'plan.run': () => {
+      started = true
+      return { terminalId: 't1' }
+    },
+    'plan.wait': () => {
+      if (!started) return { runs: [] }
+      if (answers.length === 1) missing = []
+      return { runs: answers.length > 1 ? answers.shift() : answers[0] }
+    },
+    'plan.dismiss': (input: unknown) => (dismissed.push(input), { ok: true })
+  })
+  await panel!.press({ testId: 'install-dlt' })
+  await panel!.press({ text: 'Confirm' })
+  await panel!.settled()
+  assert.ok(panel!.find({ type: 'Text', text: /Nothing is missing/ }), 'the list refreshed by itself')
+  assert.ok(panel!.findAll({ type: 'Callout' }).some((c) => c.text.includes('Install dlt: done') && c.props.tone === 'success'))
+  assert.ok(!panel!.summary().some((l) => l.includes('Running in terminal')))
+  await panel!.press({ text: 'Dismiss' })
+  assert.deepEqual(dismissed, [{ id: 'i1' }])
+  assert.equal(panel!.find({ text: 'Dismiss' }), null)
+  assert.deepEqual(panel!.refusals, [])
+})
+
+test('a failed command found when the panel opens is shown as failed', async () => {
+  await openPackages({
+    'plan.wait': () => ({
+      runs: [{ id: 'x', title: 'Install dlt', kind: 'install', state: 'failed', message: 'step 1 of 1 failed. Its terminal says why.' }]
+    })
+  })
+  assert.ok(panel!.findAll({ type: 'Callout' }).some((c) => c.props.tone === 'danger' && c.text.includes('step 1 of 1 failed')))
 })

@@ -28,7 +28,7 @@ import {
 import { joinCommand, shellQuote } from '../core/shell'
 import type { OpenIn, RuntimeRow, StoredRuntime } from '../protocol'
 import type { Deps } from './deps'
-import { listEnvs, projectEnvId } from './env-store'
+import { chosenEnvId, listEnvs } from './env-store'
 import { quietCwd } from './uv-env'
 import { findWorkspace, workspaceForNotebook, type Workspace } from './workspaces'
 
@@ -631,16 +631,26 @@ async function staleEnvWarning(deps: Deps, own: StoredRuntime, launch: LaunchEnv
 async function showExisting(deps: Deps, own: StoredRuntime, launch: LaunchEnv): Promise<LaunchResult> {
   const envWarning = await staleEnvWarning(deps, own, launch)
   await showRuntime(deps, own)
+  await rememberLast(deps, own.notebook)
   const { url, port } = own
   if (envWarning !== null) return { url, port, warning: null, envWarning }
   return { url, port, warning: launch.mode === 'env' ? launch.warning : null }
+}
+
+/** The notebook shown last, for the "Open last notebook" command. A failed write must not fail the open. */
+const LAST_KEY = 'lastNotebook'
+const rememberLast = (deps: Deps, path: string): Promise<void> => deps.orca.storage.set(LAST_KEY, path).catch(() => {})
+
+export async function lastNotebook(deps: Deps): Promise<string | null> {
+  const path = await deps.orca.storage.get(LAST_KEY)
+  return typeof path === 'string' ? path : null
 }
 
 // ---- Public API ----
 
 /**
  * The env a notebook runs in, resolved exactly as `notebook.open` does it: inline deps -> a sandbox
- * on the default env; else the project's env; else the default env. `terminalWorkspace` is null
+ * on the default env; else the workspace's own env; else the project's env; else the default env. `terminalWorkspace` is null
  * when no workspace holds the notebook and none is focused.
  */
 export async function resolveNotebookEnv(
@@ -652,7 +662,7 @@ export async function resolveNotebookEnv(
   const { id, ws } = await workspaceForNotebook(deps, notebook, workspaceId)
   const launch = resolveLaunchEnv({
     hasInlineDeps: meta.hasInlineDeps,
-    projectEnvId: await projectEnvId(deps, ws?.projectId),
+    projectEnvId: await chosenEnvId(deps, ws),
     envs: await listEnvs(deps),
     defaultEnvId: 'default'
   })
@@ -682,8 +692,9 @@ export async function prepareLaunch(
 /** Waits for a new launch of this call and shows it as `prepared` says. */
 async function finishLaunch(deps: Deps, started: PendingLaunch, prepared: PreparedLaunch): Promise<LaunchResult> {
   const { launch, workspaceId, ws, openIn } = prepared
-  const { url, port, tokenFile } = await started.ready
+  const { url, port, tokenFile, notebook } = await started.ready
   await showNotebook(deps, { workspaceId, ws, url, tokenFile, port }, openIn)
+  await rememberLast(deps, notebook)
   return { url, port, warning: launch.mode === 'env' ? launch.warning : null }
 }
 
@@ -762,8 +773,8 @@ export async function listRuntimes(deps: Deps): Promise<{ rows: RuntimeRow[] }> 
   return { rows }
 }
 
-/** Reopens an owned live server in an Orca tab or system browser; drops the record and secrets if gone. */
-export async function reopenRuntime(deps: Deps, port: number): Promise<{ ok: true }> {
+/** The record of an owned server that is listening now; rejects otherwise, and drops the record and secrets if it is gone. */
+export async function liveRuntime(deps: Deps, port: number): Promise<StoredRuntime> {
   const own = await ownedRuntime(deps, port)
   const { live, processes } = await scan(deps)
   if (!live.some((s) => matchesOwnedServer(s, own))) {
@@ -775,7 +786,14 @@ export async function reopenRuntime(deps: Deps, port: number): Promise<{ ok: tru
     await removeRuntimeSecrets(deps, own)
     throw pluginError('not_owned', `The marimo on port ${port} is no longer running. Open the notebook again.`)
   }
+  return own
+}
+
+/** Reopens an owned live server in an Orca tab or system browser. */
+export async function reopenRuntime(deps: Deps, port: number): Promise<{ ok: true }> {
+  const own = await liveRuntime(deps, port)
   await showRuntime(deps, own)
+  await rememberLast(deps, own.notebook)
   return { ok: true as const }
 }
 

@@ -265,9 +265,6 @@ function EnvSections() {
             if (!waiting) void loadExtras(envId, next ?? 'marimo')
           }}
         />
-        <Text muted size="xs">
-          A command started from here runs in a terminal: refresh when it is done.
-        </Text>
       </Stack>
       <Separator />
       {renderExtrasSection(envId, extrasDist(), pick !== null, locked || waiting, errorOf('extras'), planFor('extras'))}

@@ -130,6 +130,29 @@ export default defineCheck({
       'status.get': { rows: OK_ROWS }
     }
   },
+  // The focused workspace has its own .venv that nothing uses yet: offered on the Notebooks and Envs tabs.
+  venvOffered: {
+    requests: {
+      ...ENV_REQUESTS,
+      'envs.list': { ...ENV_REQUESTS['envs.list'], workspaceEnv: null, suggestion: { workspaceId: 'w1', path: '/Users/me/projects/demo/.venv', hasMarimo: true } },
+      'notebooks.list': { notebooks: [notebook('/Users/me/projects/demo/analysis.py')], truncated: false },
+      'status.get': { rows: OK_ROWS }
+    }
+  },
+  // One command that failed, one that left conflicts.
+  planResults: {
+    requests: {
+      ...ENV_REQUESTS,
+      'notebooks.list': { notebooks: [], truncated: false },
+      'status.get': { rows: OK_ROWS },
+      'plan.wait': {
+        runs: [
+          { id: 'a', title: 'Install dlt into default', kind: 'install' as const, state: 'failed' as const, message: 'step 1 of 1 failed. Its terminal says why.' },
+          { id: 'b', title: 'Update marimo in default', kind: 'upgrade' as const, state: 'conflicts' as const, message: 'done, but uv pip check found packages that do not fit together. Its terminal lists them.' }
+        ]
+      }
+    }
+  },
   // The checklist is a section of the Envs tab: a project env is picked, and rows in each state with a fix.
   statusInEnvs: {
     requests: {

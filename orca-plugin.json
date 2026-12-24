@@ -57,6 +57,26 @@
         "frame": "isolated"
       }
     ],
+    "newFiles": [
+      {
+        "id": "marimo-notebook",
+        "title": "New marimo notebook",
+        "extension": ".py",
+        "template": "templates/notebook.py"
+      }
+    ],
+    "commands": [
+      {
+        "id": "openLastNotebook",
+        "title": "Marimo: Open last notebook"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "openLastNotebook",
+        "key": "Mod+Alt+Shift+M"
+      }
+    ],
     "settings": [
       {
         "key": "libraryPath",
@@ -79,6 +99,7 @@
     { "kind": "terminal:send" },
     { "kind": "terminal:read" },
     { "kind": "storage:own" },
-    { "kind": "settings:own" }
+    { "kind": "settings:own" },
+    { "kind": "agent:launch" }
   ]
 }

@@ -193,3 +193,30 @@ for (const [button, request] of [['Open', 'runtime.reopen'], ['Stop', 'runtime.s
     assert.deepEqual(panel!.find({ label: RUN_TABLE })?.props.selected, [])
   })
 }
+
+test('Pair with agent is offered for an owned running server and starts the chosen agent', async () => {
+  const seen: unknown[] = []
+  await openRunning({ 'runtime.pair': (input: unknown) => (seen.push(input), { terminalId: 't9' }) })
+  assert.equal(panel!.find({ testId: 'pair' }), null)
+  await panel!.selectRows({ label: RUN_TABLE }, ['2719'])
+  assert.equal(panel!.find({ testId: 'pair' }), null, 'not for a foreign server')
+  await panel!.selectRows({ label: RUN_TABLE }, ['2718'])
+  assert.ok(panel!.find({ type: 'Text', text: /run code in the notebook/ }))
+  await panel!.select({ type: 'Select', label: 'Agent' }, 'codex')
+  await panel!.press({ testId: 'pair' })
+  assert.deepEqual(seen, [{ port: 2718, agent: 'codex' }])
+  assert.ok(panel!.find({ type: 'Callout', text: /Codex is starting/ }))
+  assert.deepEqual(panel!.warnings, [])
+  assert.deepEqual(panel!.refusals, [])
+})
+
+test('a refused pairing shows why', async () => {
+  await openRunning({
+    'runtime.pair': () => {
+      throw hostError('pair_unavailable', 'The marimo in env "x" has no "pair" command.')
+    }
+  })
+  await panel!.selectRows({ label: RUN_TABLE }, ['2718'])
+  await panel!.press({ testId: 'pair' })
+  assert.ok(panel!.find({ type: 'Callout', text: /has no "pair" command/ }))
+})
