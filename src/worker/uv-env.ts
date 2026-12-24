@@ -120,6 +120,9 @@ export function cleanPin(name: string, version: string): { pkg: string; version:
   return { pkg, version, spec }
 }
 
+/** How to get a release the updates leave out because it would have to be built. */
+export const PIN_HINT = 'To install a source-only release, select the package under Installed and use "Pin to version": it is built only after Confirm.'
+
 /** `uv pip check` on the env, used as the closing health check of upgrade/pin/extras plans. */
 export function pipCheckCommand(envPath: string): string {
   return joinCommand(['uv', 'pip', 'check', '--no-config', '-p', envPath])
@@ -143,7 +146,9 @@ export async function listOutdated(deps: Deps, envPath: string): Promise<Outdate
 
 /**
  * `uv pip install --dry-run`: previews what installing or upgrading `requirements` would change.
- * uv prints the dry-run plan on stderr, so both streams are parsed.
+ * uv prints the dry-run plan on stderr, so both streams are parsed. `--no-build`: to read the metadata of a
+ * release published only as source uv runs its build code, which must wait for Confirm even in a dry run. When
+ * nothing else fits, this rejects with `needs_build`.
  */
 export async function previewInstall(
   deps: Deps,
@@ -152,9 +157,15 @@ export async function previewInstall(
   opts: { upgrade?: boolean } = {}
 ): Promise<PackageChange[]> {
   const extraArgs = opts.upgrade
-    ? ['--dry-run', ...requirements.flatMap((n) => ['--upgrade-package', n]), ...requirements]
-    : ['--dry-run', ...requirements]
+    ? ['--dry-run', '--no-build', ...requirements.flatMap((n) => ['--upgrade-package', n]), ...requirements]
+    : ['--dry-run', '--no-build', ...requirements]
   const r = await runUvPip(deps, 'install', envPath, extraArgs, { timeoutMs: PREVIEW_TIMEOUT_MS })
+  if (r.code !== 0 && /building from source is disabled/.test(r.stderr)) {
+    throw pluginError(
+      'needs_build',
+      `${requirements.join(', ')}: needs a package published only as source, and previewing that would run its build code. ${PIN_HINT}`
+    )
+  }
   if (r.code !== 0) throw uvFailure('The preview', r)
   return parseDryRun(`${r.stdout}\n${r.stderr}`)
 }

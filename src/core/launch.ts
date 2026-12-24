@@ -17,7 +17,9 @@ export async function findFreePort(
 /**
  * The shell line that starts marimo for one notebook. `--no-sandbox` matters in env mode: without
  * it marimo can prompt in an unattended terminal and hang. `--watch` reloads the notebook when the
- * `.py` file is edited outside marimo. Every part is quoted.
+ * `.py` file is edited outside marimo. Every part is quoted. A sandbox start runs `uv` in the workspace, whose
+ * `uv.toml` or `pyproject.toml` could name another package index: `UV_NO_CONFIG` keeps those files out, while the
+ * notebook's own `[tool.uv]` (which the plugin has reviewed) still counts. `env`, because fish and sh differ.
  */
 export function buildLaunchCommand(args: {
   marimo: string
@@ -27,6 +29,7 @@ export function buildLaunchCommand(args: {
   notebook: string
 }): string {
   return joinCommand([
+    ...(args.mode === 'sandbox' ? ['/usr/bin/env', 'UV_NO_CONFIG=1'] : []),
     args.marimo,
     'edit',
     '--headless',

@@ -7,10 +7,13 @@ import type { CommandPlan } from '../protocol'
 import type { Deps } from './deps'
 import { prepareEnvForPlan } from './env-store'
 import { prepareResult, rebuildingEnv, settleRuns, trackRun } from './plan-runs'
+import { assertTypeable, openTerminal } from './terminal'
 
 const planKey = (id: string) => `plans:${id}`
 
 export async function savePlan(deps: Deps, plan: Omit<CommandPlan, 'id'>): Promise<CommandPlan> {
+  // Refused before it is shown: the panel would not show such a character. A copy's line is never typed.
+  if (plan.kind !== 'copy') plan.commands.forEach(assertTypeable)
   const saved: CommandPlan = { ...plan, id: deps.randomToken().slice(0, 12) }
   await deps.orca.storage.set(planKey(saved.id), saved as unknown as JsonValue)
   return saved
@@ -71,7 +74,7 @@ export async function runPlan(
   // Every env check of the plan is made again: the folder, lock, or record may have changed since it was shown.
   const envCommit = await prepareEnvForPlan(deps, plan)
   const result = await prepareResult(deps, plan.id)
-  const { terminalId } = await deps.orca.host.call('terminal.create', {
+  const { terminalId } = await openTerminal(deps, {
     workspaceId,
     title: plan.title,
     command: recordedCommand(plan.commands, result)

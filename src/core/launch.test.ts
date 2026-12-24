@@ -29,6 +29,7 @@ test('buildLaunchCommand in sandbox mode uses --sandbox uv and never --no-sandbo
   })
   assert.ok(cmd.includes("'--watch'"))
   assert.ok(cmd.includes("'--sandbox' 'uv'"))
+  assert.ok(cmd.startsWith("'/usr/bin/env' 'UV_NO_CONFIG=1' '/e/bin/marimo' 'edit'"), cmd)
   assert.ok(!cmd.includes('--no-sandbox'))
 })
 

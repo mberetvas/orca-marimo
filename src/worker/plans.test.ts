@@ -350,3 +350,26 @@ test('nothing else runs on an env while its create is unfinished; dismissing it 
   assert.equal(host.callsOf('terminal.create').length, 2)
   await worker.deactivate()
 })
+
+const CTRL = "'uv' 'add' '--script' '/w/a\u0015touch PWNED\n.py' 'six'"
+
+test('savePlan refuses a command with a control character and stores nothing', async () => {
+  const { host, worker, deps } = await setup()
+  await assert.rejects(savePlan(deps, { ...PLAN, commands: [CTRL] }), code('invalid_path'))
+  assert.deepEqual(Object.keys(host.data().storage).filter((k) => k.startsWith('plans:')), [])
+  await worker.deactivate()
+})
+
+test('savePlan keeps a copy plan of such a file: its line is only shown, never typed', async () => {
+  const { worker, deps } = await setup()
+  const copy = { src: '/w/a\u0015.py', dest: '/l/a\u0015.py' }
+  assert.equal((await savePlan(deps, { ...PLAN, kind: 'copy', commands: ['copy /w/a\u0015.py'], copy })).kind, 'copy')
+  await worker.deactivate()
+})
+
+test('runPlan refuses a stored plan with a control character (saved by an older version): no terminal', async () => {
+  const { host, worker, deps } = await setup({ storage: { 'plans:old': { ...PLAN, id: 'old', commands: [CTRL] } } })
+  await assert.rejects(runPlan(deps, 'old', 'w1'), code('invalid_path'))
+  assert.deepEqual(host.callsOf('terminal.create'), [])
+  await worker.deactivate()
+})

@@ -357,3 +357,18 @@ test('runtime.pair refuses a marimo without pair, a foreign server, and an unkno
   assert.deepEqual(old.host.callsOf('agent.launch'), [])
   await old.worker.deactivate()
 })
+
+test('runtime.pair refuses a notebook or env path with a control character: the prompt is typed too', async () => {
+  const bad = { id: 'existing:x', name: 'x', path: '/p\u0003/.venv', kind: 'existing', allowChanges: false }
+  const help = joinCommand([`${bad.path}/bin/marimo`, 'pair', 'execute', '--help'])
+  for (const over of [{ envId: bad.id }, { envId: 'default', notebook: '/w/a\u0015.py' }]) {
+    const { host, worker } = await mount({
+      storage: { runtimes: { '2797': { ...OWNED, ...over } }, envs: [bad] },
+      commands: { [help]: ok('help'), [PAIR_HELP]: ok('help') },
+      results: { 'agent.launch': { terminalId: 't7' } }
+    })
+    await assert.rejects(worker.request('runtime.pair', { port: 2797, agent: 'codex' }), code('pair_unavailable'))
+    assert.deepEqual(host.callsOf('agent.launch'), [])
+    await worker.deactivate()
+  }
+})

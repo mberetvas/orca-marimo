@@ -32,8 +32,8 @@ const uv = (...argv: string[]) => joinCommand(['uv', 'pip', ...argv])
 const outdatedKey = (env = ENV) => uv('list', '--no-config', '-p', env, '--outdated', '--format', 'json')
 const marimoKey = (env = ENV) => joinCommand([`${env}/bin/marimo`, '--version'])
 const upgradeArgs = (names: string[]) => [...names.flatMap((n) => ['--upgrade-package', n]), ...names]
-const upgradeKey = (names: string[], env = ENV) => uv('install', '--no-config', '-p', env, ...upgradeArgs(names))
-const dryKey = (names: string[], env = ENV) => uv('install', '--no-config', '-p', env, '--dry-run', ...upgradeArgs(names))
+const upgradeKey = (names: string[], env = ENV) => uv('install', '--no-config', '-p', env, '--no-build', ...upgradeArgs(names))
+const dryKey = (names: string[], env = ENV) => uv('install', '--no-config', '-p', env, '--dry-run', '--no-build', ...upgradeArgs(names))
 const checkKey = (pairs: string[], env = ENV) =>
   joinCommand([`${env}/bin/python`, '-I', '/plugin/python/check_constraints.py', ...pairs])
 const NO_CONFLICTS = ok('{"conflicts":[],"unverifiable":[]}')
@@ -323,7 +323,7 @@ test('updates.planUpgrade on a locked env rejects env_locked and runs nothing', 
 })
 
 test('updates.planUpgrade on an unlocked existing env uses that env', async () => {
-  const dry = uv('install', '--no-config', '-p', '/p/.venv', '--dry-run', '--upgrade-package', 'a', 'a')
+  const dry = uv('install', '--no-config', '-p', '/p/.venv', '--dry-run', '--no-build', '--upgrade-package', 'a', 'a')
   const { worker } = await mount({
     storage: { envs: [UNLOCKED] },
     files: { '/p/.venv/bin/python': '' },
@@ -331,7 +331,7 @@ test('updates.planUpgrade on an unlocked existing env uses that env', async () =
   })
   const plan = (await worker.request('updates.planUpgrade', { envId: 'existing:ab', names: ['a'] })) as CommandPlan
   assert.deepEqual(plan.commands, [
-    uv('install', '--no-config', '-p', '/p/.venv', '--upgrade-package', 'a', 'a'),
+    uv('install', '--no-config', '-p', '/p/.venv', '--no-build', '--upgrade-package', 'a', 'a'),
     PIP_CHECK('/p/.venv')
   ])
   await worker.deactivate()
@@ -627,5 +627,24 @@ test('updates.planPin runs its requirements helper from the empty plugin folder'
   const { worker, deps } = await mount()
   await worker.request('updates.planPin', { envId: 'default', name: 'polars', version: '1.2.3' })
   assert.equal(deps.cwds.get(checkKey(['polars==1.2.3'])), QUIET)
+  await worker.deactivate()
+})
+
+test('updates.planUpgrade says how to get a release published only as source, and never builds one unasked', async () => {
+  const { host, worker } = await mount({
+    commands: {
+      [dryKey(['only'])]: { code: 1, stdout: '', stderr: await fixture('dry-run-no-wheel.txt') },
+      [dryKey(['srcpkg'])]: ok('', 'Resolved 1 package in 1ms\n')
+    }
+  })
+  await assert.rejects(
+    worker.request('updates.planUpgrade', { envId: 'default', names: ['only'] }),
+    (e) => code('needs_build')(e) && String(e).includes('Pin')
+  )
+  await assert.rejects(
+    worker.request('updates.planUpgrade', { envId: 'default', names: ['srcpkg'] }),
+    (e) => code('pip_failed')(e) && String(e).includes('Pin')
+  )
+  assert.equal(plans(host), 0)
   await worker.deactivate()
 })

@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { joinCommand, shellQuote } from './shell'
+import { hasControlChar, joinCommand, shellQuote } from './shell'
 
 test('quotes spaces and single quotes', () => {
   assert.equal(shellQuote("/tmp/Orca Marimo/it's.py"), `'/tmp/Orca Marimo/it'\\''s.py'`)
@@ -66,4 +66,11 @@ test('sh and fish quoting rules both read a hostile string back as it was', () =
 test('writes backslashes and single quotes outside the single quotes', () => {
   assert.equal(shellQuote(''), `''`)
   assert.equal(shellQuote(`a\\b'c`), `'a'"\\\\"'b'\\''c'`)
+})
+
+test('hasControlChar finds C0, DEL and C1 characters, and leaves ordinary paths alone', () => {
+  for (const c of ['\u0000', '\u0003', '\t', '\n', '\r', '\u0015', '\u001b', '\u007f', '\u009b']) {
+    assert.ok(hasControlChar(`/w/a${c}b.py`), JSON.stringify(c))
+  }
+  for (const s of ['', "/w/Orca Marimo/it's $(x).py", '/w/é 日本 🎉.py']) assert.ok(!hasControlChar(s), s)
 })

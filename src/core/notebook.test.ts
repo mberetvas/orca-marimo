@@ -158,3 +158,12 @@ test('outsideIndexEntries: reads up to the last closing line, every block, and a
   assert.deepEqual(outsideIndexEntries(header('dependencies = []') + '\n' + header('dependencies = ["a @ b"]')), ['a @ b'])
   assert.deepEqual(outsideIndexEntries(header('dependencies = ["a @ b"]').replaceAll('\n', '\r\n')), ['a @ b'])
 })
+
+test('outsideIndexEntries: a hostile run of spaces is read at once, not in minutes', () => {
+  const pad = ' '.repeat(2000)
+  const started = performance.now()
+  assert.ok(outsideIndexEntries(header(`dependencies = ["a${pad}?"]`)).length > 0)
+  assert.ok(outsideIndexEntries(header(`dependencies = ["a"${' '.repeat(40_000)}x]`)).length > 0)
+  assert.ok(performance.now() - started < 1000, `took ${Math.round(performance.now() - started)} ms`)
+  assert.deepEqual(outsideIndexEntries(header(`dependencies = ["numpy${pad}>=${pad}1.0", ${pad} "polars"]`)), [])
+})
