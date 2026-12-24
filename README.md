@@ -2,7 +2,7 @@
 
 An [Orca](https://github.com/stablyai/orca) plugin that finds [marimo](https://marimo.io) notebooks, opens them in an Orca browser tab, and manages the [uv](https://docs.astral.sh/uv/) environments they run in. It does not depend on any project: it never reads or writes a project's `pyproject.toml`, and it uses a project's `.venv` only after you pick it.
 
-- Plugin id `marimo-notebooks`, version `0.2.0`, Orca `>=1.4.259`.
+- Plugin id `marimo-notebooks`, version `0.2.1`, Orca `>=1.4.259`.
 - Runs as a trusted Node worker plus a sidebar panel and a small `.py` editor view.
 - Platforms: macOS (tested), Linux (should work, untested). Windows is not supported.
 - License: [MIT](LICENSE).
