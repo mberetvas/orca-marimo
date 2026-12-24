@@ -327,3 +327,33 @@ test('runtime.stop closes and forgets nothing when ps cannot run', async () => {
   assert.equal(await deps.fs.exists(OWNED.tokenFile), true)
   await worker.deactivate()
 })
+
+// --- pair with agent ---
+
+const PAIR_HELP = joinCommand(['/home/u/.orca-marimo/envs/default/bin/marimo', 'pair', 'execute', '--help'])
+
+test('runtime.pair launches the agent in the server workspace; the prompt has the token file, never the token', async () => {
+  const { host, worker } = await mount({
+    storage: { runtimes: { '2797': { ...OWNED, envId: 'default' } } },
+    commands: { [PAIR_HELP]: ok('Pair with a live marimo notebook.') },
+    results: { 'agent.launch': { terminalId: 't7' } }
+  })
+  assert.deepEqual(await worker.request('runtime.pair', { port: 2797, agent: 'codex' }), { terminalId: 't7' })
+  const [call] = host.callsOf('agent.launch') as { workspaceId: string; agent: string; prompt: string }[]
+  assert.deepEqual([call.workspaceId, call.agent], ['w1', 'codex'])
+  assert.ok(call.prompt.includes(`--url '${OWNED.url}' --token-file '${OWNED.tokenFile}'`))
+  assert.ok(call.prompt.includes('"/w/a.py"'))
+  assert.ok(!call.prompt.includes('access_token') && !call.prompt.includes('\n'))
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('runtime.pair refuses a marimo without pair, a foreign server, and an unknown agent', async () => {
+  const own = { ...OWNED, envId: 'default' }
+  const old = await mount({ storage: { runtimes: { '2797': own } } })
+  await assert.rejects(old.worker.request('runtime.pair', { port: 2797, agent: 'claude' }), code('pair_unavailable'))
+  await assert.rejects(old.worker.request('runtime.pair', { port: 2798, agent: 'claude' }), code('not_owned'))
+  await assert.rejects(old.worker.request('runtime.pair', { port: 2797, agent: 'sh' as never }), code('pair_unavailable'))
+  assert.deepEqual(old.host.callsOf('agent.launch'), [])
+  await old.worker.deactivate()
+})

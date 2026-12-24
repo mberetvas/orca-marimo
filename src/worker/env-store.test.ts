@@ -16,6 +16,7 @@ import {
   listEnvs,
   loadSnapshot,
   modifiableEnv,
+  finishEnvPlan,
   prepareEnvForPlan,
   readableEnv,
   saveSnapshot,
@@ -262,7 +263,7 @@ test('prepareEnvForPlan validates before commit and applies state changes only o
   await upCommit.commit()
   assert.deepEqual(await loadSnapshot(deps, 'data'), { at: 1_000_000, freeze: 'marimo==0.25.2\n' })
 
-  // Remove plan: validates before commit, forgets state only on commit()
+  // Remove plan: validates before commit; the state goes when the plan has finished and the folder is gone
   const removePlan: CommandPlan = {
     id: 'p2',
     title: 'Remove',
@@ -273,8 +274,11 @@ test('prepareEnvForPlan validates before commit and applies state changes only o
     kind: 'remove-env'
   }
   const rmCommit = await prepareEnvForPlan(deps, removePlan)
-  assert.deepEqual(host.data().storage.envs, [DATA], 'record stays until commit')
   await rmCommit.commit()
+  await finishEnvPlan(deps, removePlan, false)
+  assert.deepEqual(host.data().storage.envs, [DATA], 'a failed rm keeps the record')
+  await deps.fs.remove(DATA.path)
+  await finishEnvPlan(deps, removePlan, true)
   assert.deepEqual(host.data().storage.envs, [])
   assert.equal(await loadSnapshot(deps, 'data'), null)
 
@@ -335,13 +339,16 @@ async function undoEnv(storage: Record<string, unknown> = {}) {
   const s = await setup({ storage: { envs: [DATA], ...storage }, files: { [`${DATA.path}/pyvenv.cfg`]: '' }, commands })
   let clock = 100
   s.deps.now = () => ++clock
-  const run = async (plan: Partial<CommandPlan> & Pick<CommandPlan, 'kind'>) =>
-    (await prepareEnvForPlan(s.deps, { id: 'p', title: 't', commands: [], warnings: [], envId: 'data', ...plan })).commit()
+  const run = async (extra: Partial<CommandPlan> & Pick<CommandPlan, 'kind'>, succeeds: boolean) => {
+    const plan = { id: 'p', title: 't', commands: [], warnings: [], envId: 'data', ...extra }
+    await (await prepareEnvForPlan(s.deps, plan)).commit()
+    await finishEnvPlan(s.deps, plan, succeeds)
+  }
   return {
     ...s,
     /** Confirms an upgrade, then leaves the env at `after` (unchanged when the command failed). */
     async upgrade(after?: string) {
-      await run({ kind: 'upgrade' })
+      await run({ kind: 'upgrade' }, after !== undefined)
       if (after !== undefined) commands[DATA_FREEZE] = ok(after)
     },
     set(freeze: string) {
@@ -352,7 +359,7 @@ async function undoEnv(storage: Record<string, unknown> = {}) {
       const { file, drops } = await writeUndoFile(s.deps, DATA)
       const text = await s.deps.fs.readText(file)
       if (after !== undefined) {
-        await run({ kind: 'undo', ...(drops === undefined ? {} : { undoDrops: drops }) })
+        await run({ kind: 'undo', ...(drops === undefined ? {} : { undoDrops: drops }) }, true)
         commands[DATA_FREEZE] = ok(after)
       }
       return text

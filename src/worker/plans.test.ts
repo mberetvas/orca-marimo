@@ -2,8 +2,9 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { CommandPlan, EnvRecord } from '../protocol'
 import { activateWith } from '../worker'
+import { recordedCommand } from '../core/plan-record'
 import { joinCommand } from '../core/shell'
-import { fakeDeps } from './fake-deps'
+import { fakeDeps, finishRun } from './fake-deps'
 import type { RunResult } from './runner'
 import { runPlan, savePlan } from './plans'
 
@@ -51,7 +52,7 @@ test('runPlan joins the commands with && in a terminal titled by the plan, then 
     {
       workspaceId: 'w1',
       title: 'Install polars',
-      command: "'uv' 'pip' 'install' 'polars' && 'echo' 'done'"
+      command: recordedCommand(PLAN.commands, `/home/u/.orca-marimo/results/${plan.id}`)
     }
   ])
   assert.equal(host.data().storage[`plans:${plan.id}`], undefined)
@@ -268,5 +269,84 @@ test('runPlan of any other plan takes no snapshot', async () => {
   await runPlan(deps, (await savePlan(deps, { ...PLAN, envId: 'default' })).id, 'w1')
   assert.deepEqual(deps.ran, [])
   assert.equal(host.data().storage['snapshot:default'], undefined)
+  await worker.deactivate()
+})
+
+// --- results: what a plan's terminal reported ---
+
+const runs = async (worker: Awaited<ReturnType<typeof setup>>['worker']) =>
+  ((await worker.request('plan.wait', {})) as { runs: { id: string; state: string; message: string | null }[] }).runs
+
+test('a plan is running until its result file says how it ended; the result stays until dismissed', async () => {
+  const { host, worker, deps } = await setup()
+  const plan = await savePlan(deps, PLAN)
+  await runPlan(deps, plan.id, 'w1')
+  assert.deepEqual((await runs(worker)).map((r) => r.state), ['running'])
+  await finishRun(deps, plan.id, ['done', 'done'])
+  assert.deepEqual(await runs(worker), [{ id: plan.id, title: 'Install polars', kind: 'install', state: 'ok', message: null }])
+  assert.equal(await deps.fs.exists(`/home/u/.orca-marimo/results/${plan.id}`), false, 'its file is cleaned up')
+  assert.equal((await runs(worker)).length, 1)
+  await worker.request('plan.dismiss', { id: plan.id })
+  assert.deepEqual(await runs(worker), [])
+  assert.deepEqual(host.data().storage.planRuns, [])
+  assert.equal(deps.modes.get('/home/u/.orca-marimo/results'), 0o700)
+  await worker.deactivate()
+})
+
+test('a failed step is named; a failed closing uv pip check is a conflict, not a failed install', async () => {
+  for (const [commands, words, state] of [
+    [PLAN.commands, ['done', 'failed'], 'failed'],
+    [[PLAN.commands[0], "'uv' 'pip' 'check' '-p' '/e'"], ['done', 'failed'], 'conflicts'],
+    [[PLAN.commands[0], "'uv' 'pip' 'check' '-p' '/e'"], ['failed'], 'failed']
+  ] as const) {
+    const { worker, deps } = await setup()
+    const plan = await savePlan(deps, { ...PLAN, commands: [...commands] })
+    await runPlan(deps, plan.id, 'w1')
+    await finishRun(deps, plan.id, [...words])
+    const [run] = await runs(worker)
+    assert.equal(run.state, state)
+    if (state === 'failed') assert.ok(run.message?.includes(`step ${words.length} of 2`))
+    await worker.deactivate()
+  }
+})
+
+test('a run whose terminal is gone without a result is unknown; a truncated or failed listing says nothing', async () => {
+  for (const [listing, state] of [
+    [{ terminals: [], truncated: false }, 'unknown'],
+    [{ terminals: [{ id: 't1' }], truncated: false }, 'running'],
+    [{ terminals: [], truncated: true }, 'running']
+  ] as const) {
+    const { worker, deps } = await setup({ results: { 'terminal.list': listing } })
+    await runPlan(deps, (await savePlan(deps, PLAN)).id, 'w1')
+    deps.now = () => 1_100_000
+    assert.equal((await runs(worker))[0].state, state)
+    await worker.deactivate()
+  }
+})
+
+test('a failed create keeps its record only while there is a folder to retry or remove', async () => {
+  for (const made of [true, false]) {
+    const { host, worker, deps } = await setup()
+    const plan = await savePlan(deps, CREATE)
+    await runPlan(deps, plan.id, 'w1')
+    if (made) await deps.fs.writeText('/e/a/pyvenv.cfg', '')
+    await finishRun(deps, plan.id, ['failed'])
+    await runs(worker)
+    assert.deepEqual(host.data().storage.envs, made ? [CREATE.record] : [])
+    await worker.deactivate()
+  }
+})
+
+test('nothing else runs on an env while its create is unfinished; dismissing it frees the env', async () => {
+  const { host, worker, deps } = await setup()
+  const first = await savePlan({ ...deps, randomToken: () => 'first' }, CREATE)
+  await runPlan(deps, first.id, 'w1')
+  const next = await savePlan(deps, { ...PLAN, envId: 'a' })
+  await assert.rejects(runPlan(deps, next.id, 'w1'), code('env_in_use'))
+  assert.equal(host.callsOf('terminal.create').length, 1)
+  await deps.fs.writeText('/e/a/pyvenv.cfg', '')
+  await worker.request('plan.dismiss', { id: first.id })
+  await runPlan(deps, next.id, 'w1')
+  assert.equal(host.callsOf('terminal.create').length, 2)
   await worker.deactivate()
 })

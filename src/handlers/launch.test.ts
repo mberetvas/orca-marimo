@@ -705,3 +705,61 @@ test('a running server whose token file is gone is open_failed: no tab', async (
   assert.ok(!deps.ran.some((k) => k.includes("'tab' 'create'")))
   await worker.deactivate()
 })
+
+test("a workspace's own env wins over the project env, for that workspace alone", async () => {
+  const env: EnvRecord = { id: 'existing:ab', name: 'w/.venv', path: '/p/.venv', kind: 'existing', allowChanges: false }
+  for (const [workspaceEnvs, marimo] of [
+    [{ w1: 'existing:ab' }, '/p/.venv/bin/marimo'],
+    [{ w2: 'existing:ab' }, DEFAULT_MARIMO]
+  ] as const) {
+    const { host, worker } = await mount({ storage: { envs: [env], projectEnvs: { p1: 'default' }, workspaceEnvs } })
+    await worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' })
+    const [call] = host.callsOf('terminal.create') as { command: string }[]
+    assert.ok(call.command.startsWith(`'${marimo}' 'edit'`))
+    await worker.deactivate()
+  }
+})
+
+// --- the "Open last notebook" command ---
+
+const never = () => new Promise<void>(() => {})
+
+test('openLastNotebook opens the notebook shown last, and says so when there is none or it is gone', async () => {
+  const none = await mount()
+  assert.match(String(await none.worker.command('openLastNotebook')), /No notebook has been opened yet/)
+  assert.deepEqual(none.host.callsOf('terminal.create'), [])
+  await none.worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' })
+  assert.equal(none.host.data().storage.lastNotebook, '/w/a.py')
+  await none.worker.deactivate()
+
+  const { host, worker, deps } = await mount({ storage: { lastNotebook: '/w/a.py' }, overrides: { sleep: never } })
+  assert.equal(await worker.command('openLastNotebook'), 'Opened a.py')
+  assert.equal(host.callsOf('terminal.create').length, 1)
+  await deps.fs.remove('/w/a.py')
+  assert.match(String(await worker.command('openLastNotebook')), /no longer exists/)
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
+
+test('openLastNotebook never skips the inline dependency review, and answers before a slow start ends', async () => {
+  const risky = `# /// script\n# dependencies = ["x @ https://e.com/x.whl"]\n# ///\n${NB}`
+  const review = await mount({ files: { '/w/a.py': risky }, storage: { lastNotebook: '/w/a.py' }, overrides: { sleep: never } })
+  assert.match(String(await review.worker.command('openLastNotebook')), /was not opened/)
+  assert.deepEqual(review.host.callsOf('terminal.create'), [])
+  await review.worker.deactivate()
+
+  const slow = await mount({
+    lines: ['still installing'],
+    storage: { lastNotebook: '/w/a.py' },
+    overrides: { sleep: (ms) => (ms === 15_000 ? Promise.resolve() : never()) }
+  })
+  assert.match(String(await slow.worker.command('openLastNotebook')), /^Starting a\.py/)
+  await slow.worker.deactivate()
+})
+
+test('a failed open is not remembered as the last notebook', async () => {
+  const { host, worker } = await mount({ marimo: false })
+  await assert.rejects(worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' }))
+  assert.equal(host.data().storage.lastNotebook, undefined)
+  await worker.deactivate()
+})

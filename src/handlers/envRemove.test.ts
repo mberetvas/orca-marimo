@@ -1,15 +1,17 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assert, hostError, mockHost, mountWorker, test } from 'orca/testing'
 import type { CommandPlan, EnvRecord, StoredRuntime } from '../protocol'
+import { recordedCommand } from '../core/plan-record'
 import { joinCommand } from '../core/shell'
 import { activateWith } from '../worker'
-import { fakeDeps } from '../worker/fake-deps'
+import { fakeDeps, finishRun } from '../worker/fake-deps'
 import type { RunResult } from '../worker/runner'
 
 // Removing a plugin env (plan, then Confirm) and forgetting an existing one. Only the fake fs and
 // runner are used: nothing here touches a real folder.
 
 const ROOT = '/home/u/.orca-marimo/envs'
+const RESULTS = '/home/u/.orca-marimo/results'
 const SPACED_ROOT = '/home/u/My Envs'
 const plugin = (id: string, path = `${ROOT}/${id}`): EnvRecord => ({ id, name: id, path, kind: 'plugin', allowChanges: false })
 const DATA = plugin('data')
@@ -178,8 +180,8 @@ test('envs.planRemove refuses an existing env (use Forget), and an env that is n
   await worker.deactivate()
 })
 
-test('plan.run of a remove plan: rm in a terminal, then the record, project choices and snapshot go', async () => {
-  const { host, worker } = await mount({
+test('plan.run of a remove plan: rm in a terminal; the record, project choices and snapshot go once the folder is gone', async () => {
+  const { host, worker, deps } = await mount({
     storage: {
       envs: [DATA, EXISTING],
       projectEnvs: { p1: 'data', p2: 'existing:ab', p3: 'data' },
@@ -190,8 +192,11 @@ test('plan.run of a remove plan: rm in a terminal, then the record, project choi
   const plan = (await worker.request('envs.planRemove', { envId: 'data' })) as CommandPlan
   assert.deepEqual(await worker.request('plan.run', { id: plan.id }), { terminalId: 't1' })
   assert.deepEqual(host.callsOf('terminal.create'), [
-    { workspaceId: 'w1', title: 'Remove env data', command: `rm -rf -- '${ROOT}/data'` }
+    { workspaceId: 'w1', title: 'Remove env data', command: recordedCommand([`rm -rf -- '${ROOT}/data'`], `${RESULTS}/${plan.id}`) }
   ])
+  assert.deepEqual(host.data().storage.envs, [DATA, EXISTING], 'nothing is forgotten while rm runs')
+  await finishRun(deps, plan.id, ['done'], `${ROOT}/data`)
+  await worker.request('plan.wait', {})
   const storage = host.data().storage
   assert.deepEqual(storage.envs, [EXISTING])
   assert.deepEqual(storage.projectEnvs, { p2: 'existing:ab' })
@@ -387,7 +392,7 @@ test('removing the default env lists it again as the virtual, not-yet-created de
   await before.worker.deactivate()
 
   const def = plugin('default')
-  const { host, worker } = await mount({
+  const { host, worker, deps } = await mount({
     storage: { envs: [def], projectEnvs: { p1: 'default' } },
     files: { [`${ROOT}/default/pyvenv.cfg`]: '' }
   })
@@ -395,9 +400,10 @@ test('removing the default env lists it again as the virtual, not-yet-created de
   assert.equal(created.envs[0]!.stored, true)
   const plan = (await worker.request('envs.planRemove', { envId: 'default' })) as CommandPlan
   await worker.request('plan.run', { id: plan.id })
+  await finishRun(deps, plan.id, ['done'], `${ROOT}/default`)
+  const after = (await worker.request('envs.list', {})) as { envs: { id: string; stored: boolean }[] }
   assert.deepEqual(host.data().storage.envs, [])
   assert.deepEqual(host.data().storage.projectEnvs, {})
-  const after = (await worker.request('envs.list', {})) as { envs: { id: string; stored: boolean }[] }
   assert.deepEqual(after, virtual)
   assert.equal(after.envs[0]!.stored, false)
   await worker.deactivate()
@@ -508,6 +514,8 @@ test('forgetting an env deletes its undo files and only its own', async () => {
   })
   const plan = (await worker.request('envs.planRemove', { envId: 'data' })) as CommandPlan
   await worker.request('plan.run', { id: plan.id })
+  await finishRun(deps, plan.id, ['done'], `${ROOT}/data`)
+  await worker.request('plan.wait', {})
   for (const f of own) assert.equal(await deps.fs.exists(f), false, `${f} goes`)
   for (const f of [...keep, `${SNAPS}/sub/data-5.txt`]) assert.equal(await deps.fs.exists(f), true, `${f} stays`)
   assert.deepEqual(host.data().storage.envs, [])

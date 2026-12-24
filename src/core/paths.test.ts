@@ -10,6 +10,7 @@ test('expands ~ and builds defaults', () => {
     runDir: '/home/u/.orca-marimo/run',
     emptyDir: '/home/u/.orca-marimo/empty',
     snapshotDir: '/home/u/.orca-marimo/snapshots',
+    resultDir: '/home/u/.orca-marimo/results',
     library: '/home/u/Orca Marimo/notebooks'
   })
 })

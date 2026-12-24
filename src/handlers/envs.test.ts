@@ -1,6 +1,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { assert, mockHost, mountWorker, test } from 'orca/testing'
 import type { CommandPlan, EnvRecord } from '../protocol'
+import { recordedCommand } from '../core/plan-record'
 import { joinCommand } from '../core/shell'
 import { activateWith } from '../worker'
 import { fakeDeps } from '../worker/fake-deps'
@@ -24,14 +25,15 @@ async function mount(
     storage: opts.storage as never,
     settings: opts.settings
   })
+  let deps!: ReturnType<typeof fakeDeps>
   const worker = await mountWorker(
     {
       default: (orca: OrcaWorkerApi) =>
-        activateWith(orca, fakeDeps({ orca, files: opts.files, commands: opts.commands }))
+        activateWith(orca, (deps = fakeDeps({ orca, files: opts.files, commands: opts.commands })))
     } as any,
     { host }
   )
-  return { host, worker }
+  return { host, worker, deps }
 }
 
 const code = (c: string) => (e: unknown) => (e as { code?: string }).code === c || String(e).includes(c)
@@ -253,7 +255,7 @@ test('plan.run opens the plan in a terminal of the focused workspace and records
   const [call] = host.callsOf('terminal.create') as { workspaceId: string; title: string; command: string }[]
   assert.equal(call!.workspaceId, 'w1')
   assert.equal(call!.title, 'Create env data')
-  assert.equal(call!.command, plan.commands.join(' && '))
+  assert.equal(call!.command, recordedCommand(plan.commands, `/home/u/.orca-marimo/results/${plan.id}`))
   assert.deepEqual(host.data().storage.envs, [plan.record])
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
@@ -299,4 +301,50 @@ test('workspace.current gives the focused workspace and its project', async () =
   const none = await mount({ results: { 'workspace.readContext': null, 'workspace.list': list } })
   assert.deepEqual(await none.worker.request('workspace.current', {}), { workspaceId: null, projectId: null })
   await none.worker.deactivate()
+})
+
+// --- the workspace's own .venv ---
+
+const VENV = '/w/.venv'
+const withVenv = (files: Record<string, string>, storage: Record<string, unknown> = {}) =>
+  mount({ results: { 'workspace.readContext': FOCUSED, 'workspace.list': LOCAL_LIST }, files, storage })
+const listed = async (worker: Awaited<ReturnType<typeof mount>>['worker']) =>
+  (await worker.request('envs.list', { projectId: 'p1', workspaceId: 'w1' })) as { workspaceEnv: unknown; suggestion: unknown }
+
+test('envs.list suggests the workspace .venv, says when it lacks marimo, and never runs anything in it', async () => {
+  const none = await withVenv({})
+  assert.equal((await listed(none.worker)).suggestion, null)
+  await none.worker.deactivate()
+  const bare = await withVenv({ [`${VENV}/bin/python`]: '' })
+  assert.deepEqual((await listed(bare.worker)).suggestion, { workspaceId: 'w1', path: VENV, hasMarimo: false })
+  await assert.rejects(bare.worker.request('envs.useVenv', { workspaceId: 'w1' }), code('env_missing'))
+  await bare.worker.deactivate()
+  const { worker, deps } = await withVenv({ [`${VENV}/bin/python`]: '', [`${VENV}/bin/marimo`]: '' })
+  assert.deepEqual((await listed(worker)).suggestion, { workspaceId: 'w1', path: VENV, hasMarimo: true })
+  assert.ok(!deps.ran.some((c) => c.includes(VENV)))
+  await worker.deactivate()
+})
+
+test('envs.useVenv records it locked and picks it for that workspace; clearing goes back to the project env', async () => {
+  const { host, worker } = await withVenv({ [`${VENV}/bin/python`]: '', [`${VENV}/bin/marimo`]: '' }, { projectEnvs: { p1: 'default' } })
+  const { env } = (await worker.request('envs.useVenv', { workspaceId: 'w1' })) as { env: EnvRecord }
+  assert.deepEqual([env.path, env.kind, env.allowChanges, env.name], [VENV, 'existing', false, 'w/.venv'])
+  assert.deepEqual(host.data().storage.workspaceEnvs, { w1: env.id })
+  assert.deepEqual(host.data().storage.projectEnvs, { p1: 'default' }, 'other worktrees of the project are untouched')
+  const after = await listed(worker)
+  assert.equal(after.workspaceEnv, env.id)
+  assert.equal(after.suggestion, null)
+  await worker.request('envs.clearForWorkspace', { workspaceId: 'w1' })
+  assert.deepEqual(host.data().storage.workspaceEnvs, {})
+  await worker.request('envs.useVenv', { workspaceId: 'w1' })
+  assert.equal((host.data().storage.envs as unknown[]).length, 1, 'the same folder is not recorded twice')
+  await assert.rejects(worker.request('envs.useVenv', { workspaceId: 'nope' }), code('env_missing'))
+  await worker.deactivate()
+})
+
+test('forgetting an env drops the workspace choices of it too', async () => {
+  const { host, worker } = await withVenv({}, { envs: [EXISTING], workspaceEnvs: { w1: EXISTING.id, w2: 'default' } })
+  await worker.request('envs.forget', { envId: EXISTING.id })
+  assert.deepEqual(host.data().storage.workspaceEnvs, { w2: 'default' })
+  await worker.deactivate()
 })

@@ -50,7 +50,7 @@ export async function requestPlan(ask: () => Promise<CommandPlan>): Promise<void
  * Confirm: runs the stored plan in a terminal of the focused workspace. A failure keeps the plan. A newer
  * plan that arrived meanwhile stays on screen, and the outcome then names the plan it belongs to.
  */
-export async function confirmPlan(plan: CommandPlan, after?: () => void): Promise<void> {
+export async function confirmPlan(plan: CommandPlan, after?: (terminalId: string | null) => void): Promise<void> {
   set(planState, { busy: true, message: null, error: null })
   const onScreen = () => read(pendingPlan)?.id === plan.id
   const named = (text: string) => (onScreen() || read(pendingPlan) === null ? text : `${plan.title}: ${text}`)
@@ -64,7 +64,7 @@ export async function confirmPlan(plan: CommandPlan, after?: () => void): Promis
   const message = named(ran.terminalId === null ? 'Copied' : 'Running in terminal')
   if (onScreen()) set(pendingPlan, null)
   set(planState, { busy: false, message, error: null })
-  after?.()
+  after?.(ran.terminalId)
 }
 
 /** Cancel: drops the plan from the screen and from storage. */

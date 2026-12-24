@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "marimo-notebooks",
   "name": "Marimo Notebooks (unofficial)",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Unofficial, community-made. Find marimo notebooks, open them in an Orca browser tab, and manage the uv environments they run in.",
   "icon": "assets/icon.png",
   "cover": {
@@ -57,6 +57,26 @@
         "frame": "isolated"
       }
     ],
+    "newFiles": [
+      {
+        "id": "marimo-notebook",
+        "title": "New marimo notebook",
+        "extension": ".py",
+        "template": "templates/notebook.py"
+      }
+    ],
+    "commands": [
+      {
+        "id": "openLastNotebook",
+        "title": "Marimo: Open last notebook"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "openLastNotebook",
+        "key": "Mod+Alt+Shift+M"
+      }
+    ],
     "settings": [
       {
         "key": "libraryPath",
@@ -79,6 +99,7 @@
     { "kind": "terminal:send" },
     { "kind": "terminal:read" },
     { "kind": "storage:own" },
-    { "kind": "settings:own" }
+    { "kind": "settings:own" },
+    { "kind": "agent:launch" }
   ]
 }

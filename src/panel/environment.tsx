@@ -21,7 +21,7 @@ import {
   type Disposable
 } from 'orca'
 import { canModify } from '../core/envs'
-import type { EnvRecord } from '../protocol'
+import type { EnvRecord, VenvSuggestion } from '../protocol'
 import { isPlanPreparing, planState, requestPlan } from './plan'
 import { createQuery, errorMessage } from './query'
 import { loadStatus, setStatusEnv, StatusSection } from './status'
@@ -35,8 +35,12 @@ interface EnvsData {
   envs: EnvRow[]
   projectEnv: string | null
   projectId: string | null
+  /** The focused workspace's own env, which wins over the project's. */
+  workspaceEnv: string | null
+  workspaceId: string | null
+  suggestion: VenvSuggestion | null
 }
-const EMPTY_ENVS: EnvsData = { envs: [], projectEnv: null, projectId: null }
+const EMPTY_ENVS: EnvsData = { envs: [], projectEnv: null, projectId: null, workspaceEnv: null, workspaceId: null, suggestion: null }
 
 const envsQuery = createQuery<EnvsData>('envs.loaded', EMPTY_ENVS, { initialLoading: true })
 interface Form {
@@ -65,15 +69,27 @@ const createOpen = atom<boolean | null>('envs.createOpen', null, { persist: 'mem
 /** The Select value for "no env chosen": an env id can never start with `-`. */
 const NONE = '-none'
 
+/** The env the focused workspace's notebooks use: its own, else its project's; null is the default env. */
+function usedEnv({ envs, projectEnv, workspaceEnv }: EnvsData): string | null {
+  const id = workspaceEnv ?? projectEnv
+  return envs.some((e) => e.id === id) ? id : null
+}
+
 export async function loadEnvs(focusChanged = false): Promise<void> {
   const res = await envsQuery.run(async () => {
-    const current = await plugin.request('workspace.current', {}).catch(() => ({ projectId: null }))
-    const r = await plugin.request('envs.list', { projectId: current.projectId })
-    return { envs: r.envs, projectEnv: r.projectEnv, projectId: current.projectId }
+    const current = await plugin.request('workspace.current', {}).catch(() => ({ projectId: null, workspaceId: null }))
+    const r = await plugin.request('envs.list', { projectId: current.projectId, workspaceId: current.workspaceId })
+    return {
+      envs: r.envs,
+      projectEnv: r.projectEnv,
+      projectId: current.projectId,
+      workspaceEnv: r.workspaceEnv ?? null,
+      workspaceId: current.workspaceId,
+      suggestion: r.suggestion ?? null
+    }
   })
   if (res.ok) {
-    const { envs, projectEnv } = res.data
-    setStatusEnv(envs.some((e) => e.id === projectEnv) ? projectEnv : null, focusChanged)
+    setStatusEnv(usedEnv(res.data), focusChanged)
   }
 }
 
@@ -174,6 +190,52 @@ const chooseEnv = (projectId: string, value: string) =>
     await loadEnvs()
   })
 
+const useVenv = (workspaceId: string) =>
+  actBusy(async () => {
+    await plugin.request('envs.useVenv', { workspaceId })
+    await loadEnvs()
+  })
+
+const clearWorkspaceEnv = (workspaceId: string) =>
+  actBusy(async () => {
+    await plugin.request('envs.clearForWorkspace', { workspaceId })
+    await loadEnvs()
+  })
+
+/** Offers the workspace's own `.venv`. `whenUnset`: only while its notebooks would run in the default env. */
+export function VenvOffer(props: { whenUnset?: boolean } = {}) {
+  const data = envsQuery.read().data
+  const { suggestion } = data
+  if (suggestion === null) return null
+  if (props.whenUnset && (!suggestion.hasMarimo || usedEnv(data) !== null)) return null
+  const { error, busy } = read(form)
+  return (
+    <Callout tone="neutral">
+      <Stack gap="xs">
+        <Text>
+          {suggestion.hasMarimo
+            ? 'This workspace has a .venv with marimo. Run its notebooks in it?'
+            : 'This workspace has a .venv, but marimo is not installed in it. Add marimo to the project to use it here.'}
+        </Text>
+        <Text muted size="xs" truncate>
+          {suggestion.path}
+        </Text>
+        {suggestion.hasMarimo ? (
+          <Row gap="sm" align="center" justify="between" wrap>
+            <Text muted size="xs">
+              For this workspace only. It stays locked until you allow changes.
+            </Text>
+            <Button key="use-venv" size="sm" disabled={busy} onPress={() => void useVenv(suggestion.workspaceId)}>
+              Use .venv
+            </Button>
+          </Row>
+        ) : null}
+        {props.whenUnset && error !== null ? <Text tone="danger">{error}</Text> : null}
+      </Stack>
+    </Callout>
+  )
+}
+
 function envLine(env: EnvRow, busy: boolean, forgetting: string | null) {
   const stored = env.stored !== false
   const removable = env.kind === 'plugin' && stored && env.removable !== false
@@ -255,7 +317,9 @@ function envLine(env: EnvRow, busy: boolean, forgetting: string | null) {
 
 export function EnvironmentTab() {
   const state = envsQuery.read()
-  const { envs, projectEnv, projectId } = state.data
+  const { envs, projectEnv, projectId, workspaceEnv, workspaceId } = state.data
+  const own = envs.find((e) => e.id === workspaceEnv) ?? null
+  const used = usedEnv(state.data)
   const f = read(form)
   const options = [
     { value: NONE, label: 'None (default env, marimo only)' },
@@ -287,7 +351,16 @@ export function EnvironmentTab() {
       <Stack gap="xs">
         {envs.map((env) => envLine(env, f.busy || read(planState).busy, f.forgetting))}
       </Stack>
-      <Box border background="card" padding="sm" radius="md">
+      <VenvOffer />
+      <Box border background="card" padding="sm" radius="md" gap="sm">
+        {own !== null && workspaceId !== null ? (
+          <Row gap="sm" align="center" justify="between" wrap>
+            <Text size="xs">{`This workspace uses ${own.name}, not the project's env.`}</Text>
+            <Button key="clear-workspace-env" variant="outline" size="sm" disabled={f.busy} onPress={() => void clearWorkspaceEnv(workspaceId)}>
+              Use the project's env
+            </Button>
+          </Row>
+        ) : null}
         <Select
           label="Env for this project"
           value={chosen}
@@ -296,7 +369,7 @@ export function EnvironmentTab() {
           onChange={(value) => projectId !== null && void chooseEnv(projectId, value)}
         />
       </Box>
-      <StatusSection envName={envs.find((e) => e.id === chosen)?.name ?? 'default'} />
+      <StatusSection envName={envs.find((e) => e.id === used)?.name ?? 'default'} />
       <Separator />
       <Collapsible
         title="Create env"

@@ -496,3 +496,46 @@ test('Envs: Remove and Forget are disabled while a forget is in flight', async (
   await pressing
   assert.notEqual(panel!.find({ testId: 'remove-default' })?.props.disabled, true)
 })
+
+// --- the workspace's own .venv ---
+
+const SUGGESTED = { workspaceId: 'w1', path: '/w/.venv', hasMarimo: true }
+
+test('the .venv offer picks it for the workspace, and the override can be undone', async () => {
+  const calls: unknown[] = []
+  let own: string | null = null
+  await openEnvs({
+    'envs.list': () => ({ envs: ENVS, projectEnv: null, workspaceEnv: own, suggestion: own === null ? SUGGESTED : null }),
+    'envs.useVenv': (input: unknown) => {
+      calls.push(input)
+      own = 'existing:cd'
+      return { env: ENVS[2] }
+    },
+    'envs.clearForWorkspace': (input: unknown) => {
+      calls.push(input)
+      own = null
+      return { ok: true }
+    }
+  })
+  await panel!.press({ testId: 'use-venv' })
+  assert.equal(panel!.find({ testId: 'use-venv' }), null)
+  assert.ok(panel!.find({ type: 'Text', text: "This workspace uses open, not the project's env." }))
+  assert.ok(panel!.find({ type: 'Collapsible', label: 'Checks for env "open"' }), 'the checklist follows the env in use')
+  await panel!.press({ testId: 'clear-workspace-env' })
+  assert.ok(panel!.find({ testId: 'use-venv' }))
+  assert.deepEqual(calls, [{ workspaceId: 'w1' }, { workspaceId: 'w1' }])
+  assert.deepEqual(panel!.warnings, [])
+})
+
+test('the Notebooks tab offers the .venv only while the default env would be used, and only with marimo in it', async () => {
+  for (const [projectEnv, suggestion, offered] of [
+    [null, SUGGESTED, true],
+    ['existing:cd', SUGGESTED, false],
+    [null, { ...SUGGESTED, hasMarimo: false }, false]
+  ] as const) {
+    await openEnvs({ 'envs.list': () => ({ envs: ENVS, projectEnv, workspaceEnv: null, suggestion }) })
+    await panel!.select({ type: 'Tabs' }, 'notebooks')
+    assert.equal(panel!.find({ testId: 'use-venv' }) !== null, offered)
+    await panel!.unmount()
+  }
+})

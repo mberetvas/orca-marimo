@@ -2,9 +2,11 @@
 // it, and only `runPlan` (after Confirm) starts it, in a visible terminal.
 import type { JsonValue } from 'orca/worker'
 import { pluginError } from '../core/errors'
+import { recordedCommand } from '../core/plan-record'
 import type { CommandPlan } from '../protocol'
 import type { Deps } from './deps'
 import { prepareEnvForPlan } from './env-store'
+import { prepareResult, rebuildingEnv, settleRuns, trackRun } from './plan-runs'
 
 const planKey = (id: string) => `plans:${id}`
 
@@ -59,14 +61,23 @@ export async function runPlan(
     return { terminalId: null }
   }
   const workspaceId = typeof workspace === 'string' ? workspace : await workspace()
+  // A finished remove or create may still wait for its state change.
+  await settleRuns(deps)
+  const envId = plan.envId ?? plan.record?.id
+  const rebuilding = envId === undefined ? null : await rebuildingEnv(deps, envId)
+  if (rebuilding !== null) {
+    throw pluginError('env_in_use', `"${rebuilding}" has not finished. Wait for it, or dismiss it if you stopped it.`)
+  }
   // Every env check of the plan is made again: the folder, lock, or record may have changed since it was shown.
   const envCommit = await prepareEnvForPlan(deps, plan)
+  const result = await prepareResult(deps, plan.id)
   const { terminalId } = await deps.orca.host.call('terminal.create', {
     workspaceId,
     title: plan.title,
-    command: plan.commands.join(' && ')
+    command: recordedCommand(plan.commands, result)
   })
   await envCommit.commit()
+  await trackRun(deps, plan, { terminalId, workspaceId })
   await deletePlan(deps, id)
   return { terminalId }
 }

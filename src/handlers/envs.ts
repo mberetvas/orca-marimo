@@ -16,26 +16,24 @@ import {
   knownEnv,
   listEnvs,
   projectEnvId,
+  registerExisting,
   setProjectEnv,
+  setWorkspaceEnv,
   storedEnvs,
-  upsertEnv
+  suggestVenv,
+  upsertEnv,
+  workspaceEnvId
 } from '../worker/env-store'
 import { deletePlan, runPlan, savePlan } from '../worker/plans'
-import { currentWorkspace, targetWorkspace } from '../worker/workspaces'
+import { dismissRun, settleRuns, waitForRuns } from '../worker/plan-runs'
+import { currentWorkspace, findWorkspace, targetWorkspace } from '../worker/workspaces'
 
 /** A Python version request such as `3.12` or `3.12.4`: never something `uv` could read as a flag. */
 const PYTHON = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/
 
-/** `/home/u/work/.venv` -> `work/.venv`; `/home/u/envs/data` -> `data`. */
-function nameOf(path: string): string {
-  const parts = path.split('/').filter(Boolean)
-  const last = parts[parts.length - 1] ?? path
-  const hidden = last.startsWith('.') || last === 'venv' || last === 'env'
-  return hidden && parts.length > 1 ? `${parts[parts.length - 2]}/${last}` : last
-}
-
 export function registerEnvHandlers(orca: OrcaWorkerApi, deps: Deps): void {
-  orca.panels.handle('envs.list', async ({ projectId }) => {
+  orca.panels.handle('envs.list', async ({ projectId, workspaceId }) => {
+    await settleRuns(deps) // a removed env is forgotten once its folder is gone
     const envs = await listEnvs(deps)
     const stored = new Set((await storedEnvs(deps)).map((e) => e.id))
     const withVersion = await Promise.all(
@@ -50,7 +48,12 @@ export function registerEnvHandlers(orca: OrcaWorkerApi, deps: Deps): void {
         }
       })
     )
-    return { envs: withVersion, projectEnv: await projectEnvId(deps, projectId) }
+    const ws = workspaceId ? await findWorkspace(deps, workspaceId) : null
+    return {
+      envs: withVersion,
+      projectEnv: await projectEnvId(deps, projectId),
+      ...(workspaceId ? { workspaceEnv: await workspaceEnvId(deps, workspaceId), suggestion: ws && (await suggestVenv(deps, ws)) } : {})
+    }
   })
 
   orca.panels.handle('envs.planCreate', async ({ name, python, packages }) => {
@@ -82,20 +85,7 @@ export function registerEnvHandlers(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('envs.addExisting', async ({ path }) => {
     const root = expandHome(path.trim(), deps.home).replace(/(.)\/+$/, '$1')
     if (!root.startsWith('/')) throw pluginError('env_missing', 'Give the absolute path of the env folder')
-    if (!(await deps.fs.exists(`${root}/bin/marimo`))) {
-      throw pluginError('env_missing', `No marimo found at ${root}/bin/marimo`)
-    }
-    const known = (await storedEnvs(deps)).find((e) => e.path === root)
-    if (known) return { env: known }
-    const env: EnvRecord = {
-      id: `existing:${deps.randomToken().slice(0, 8)}`,
-      name: nameOf(root),
-      path: root,
-      kind: 'existing',
-      allowChanges: false
-    }
-    await upsertEnv(deps, env)
-    return { env }
+    return { env: await registerExisting(deps, root) }
   })
 
   orca.panels.handle('envs.planRemove', async ({ envId }) => {
@@ -124,6 +114,21 @@ export function registerEnvHandlers(orca: OrcaWorkerApi, deps: Deps): void {
     return { env: next }
   })
 
+  orca.panels.handle('envs.useVenv', async ({ workspaceId }) => {
+    // Looked up again: the panel names a workspace, never a path.
+    const ws = await findWorkspace(deps, workspaceId)
+    const found = ws && (await suggestVenv(deps, ws))
+    if (!found) throw pluginError('env_missing', 'This workspace has no .venv to use')
+    const env = await registerExisting(deps, found.path)
+    await setWorkspaceEnv(deps, workspaceId, env.id)
+    return { env }
+  })
+
+  orca.panels.handle('envs.clearForWorkspace', async ({ workspaceId }) => {
+    await setWorkspaceEnv(deps, workspaceId, null)
+    return { ok: true as const }
+  })
+
   orca.panels.handle('envs.chooseForProject', async ({ projectId, envId }) => {
     if (envId !== null) await knownEnv(deps, envId)
     await setProjectEnv(deps, projectId, envId)
@@ -131,6 +136,13 @@ export function registerEnvHandlers(orca: OrcaWorkerApi, deps: Deps): void {
   })
 
   orca.panels.handle('plan.run', async ({ id }) => runPlan(deps, id, () => targetWorkspace(deps)))
+
+  orca.panels.handle('plan.wait', async (_input, context) => ({ runs: await waitForRuns(deps, context?.signal) }))
+
+  orca.panels.handle('plan.dismiss', async ({ id }) => {
+    await dismissRun(deps, id)
+    return { ok: true as const }
+  })
 
   orca.panels.handle('plan.cancel', async ({ id }) => {
     await deletePlan(deps, id)

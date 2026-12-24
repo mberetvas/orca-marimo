@@ -13,6 +13,8 @@ export function defaultPaths(home: string): {
   emptyDir: string
   /** Undo snapshots written for "Undo last update" plans. */
   snapshotDir: string
+  /** One small file per running plan: how each of its commands ended. */
+  resultDir: string
   library: string
 } {
   const envRoot = `${home}/.orca-marimo/envs`
@@ -22,6 +24,7 @@ export function defaultPaths(home: string): {
     runDir: `${home}/.orca-marimo/run`,
     emptyDir: `${home}/.orca-marimo/empty`,
     snapshotDir: `${home}/.orca-marimo/snapshots`,
+    resultDir: `${home}/.orca-marimo/results`,
     library: `${home}/Orca Marimo/notebooks`
   }
 }

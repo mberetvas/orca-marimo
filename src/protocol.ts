@@ -15,6 +15,13 @@ export interface EnvRecord {
   kind: EnvKind
   allowChanges: boolean
 }
+/** A workspace's own `.venv` that its notebooks do not use yet. */
+export interface VenvSuggestion {
+  workspaceId: string
+  path: string
+  /** False: it cannot run notebooks until marimo is installed in it. */
+  hasMarimo: boolean
+}
 export interface NotebookInfo {
   path: string
   workspaceId: string | null
@@ -30,6 +37,8 @@ export interface NotebookInfo {
 export type NotebookSource = 'this' | 'project' | 'library' | 'all'
 /** Where a notebook is shown: an Orca browser tab, or the system's default browser. Stored under `openIn`. */
 export type OpenIn = 'orca' | 'system'
+/** The agents `marimo pair` can message; the values are Orca's agent ids. */
+export type PairAgent = 'claude' | 'codex' | 'opencode' | 'antigravity'
 export interface CheckRow {
   id: string
   label: string
@@ -44,7 +53,8 @@ export interface CommandPlan {
   warnings: string[]
   envId?: string
   /**
-   * An `env-create` plan: the record the runner saves when it starts the terminal. A `remove-env` plan: the
+   * An `env-create` plan: the record the runner saves when it starts the terminal (a failed create can then be
+   * retried or removed). A `remove-env` plan: the
    * record as it was planned; the runner refuses when the stored record no longer has its path.
    */
   record?: EnvRecord
@@ -63,6 +73,18 @@ export interface CommandPlan {
   undoDrops?: number
   /** A `copy` plan: the file to copy and where it goes; the runner copies it itself, no terminal. */
   copy?: { src: string; dest: string }
+}
+/** A confirmed plan whose terminal has opened. */
+export interface PlanRun {
+  id: string
+  title: string
+  kind: CommandPlan['kind']
+  /**
+   * `conflicts`: the change is made, but the closing `uv pip check` failed. `unknown`: nobody can say, because
+   * the terminal closed (or the command was interrupted) first.
+   */
+  state: 'running' | 'ok' | 'conflicts' | 'failed' | 'unknown'
+  message: string | null
 }
 export interface RuntimeRow {
   port: number
@@ -149,6 +171,7 @@ export type PluginErrorCode =
   | 'env_in_use'
   | 'runtime_check_failed'
   | 'inline_deps_review'
+  | 'pair_unavailable'
 
 declare module 'orca' {
   // Each task adds its entries here: `'name': { input: {...}; output: {...} }`.
@@ -172,11 +195,18 @@ declare module 'orca' {
      * `stored` is false only for the virtual default env (not created yet, so nothing to remove). `removable` is
      * true only for a stored plugin env whose folder passes the Remove location and venv-marker checks (not
      * whether a server uses it); false for existing envs and for plugin envs that are stranded (folder missing,
-     * outside the env folder, a symlink, not a venv), which can only be forgotten.
+     * outside the env folder, a symlink, not a venv), which can only be forgotten. With `workspaceId`:
+     * `workspaceEnv` is that workspace's own choice, which wins over `projectEnv`, and `suggestion` its `.venv`
+     * when nothing uses it yet.
      */
     'envs.list': {
-      input: { projectId?: string | null }
-      output: { envs: (EnvRecord & { marimoVersion: string | null; stored: boolean; removable: boolean })[]; projectEnv: string | null }
+      input: { projectId?: string | null; workspaceId?: string | null }
+      output: {
+        envs: (EnvRecord & { marimoVersion: string | null; stored: boolean; removable: boolean })[]
+        projectEnv: string | null
+        workspaceEnv?: string | null
+        suggestion?: VenvSuggestion | null
+      }
     }
     /** The commands that would create `<envRoot>/<name>`; nothing runs until `plan.run`. */
     'envs.planCreate': {
@@ -190,7 +220,7 @@ declare module 'orca' {
     }
     /**
      * The plan `rm -rf -- <path>` for an env the plugin created (kind `remove-env`); nothing runs until `plan.run`,
-     * which checks everything again and, once the terminal opened, drops the record, the project choices of it and
+     * which checks everything again and, once the folder is deleted, drops the record, the project choices of it and
      * its undo snapshot and undo files. Rejects `invalid_path` (the folder is not a plain, non-symlink venv strictly
      * inside the env folder setting, or the record moved), `not_owned` (an env the plugin did not create: forget it
      * instead), `env_missing`, `env_in_use` (a server this plugin started with it is running) and
@@ -215,6 +245,16 @@ declare module 'orca' {
       input: { id: string; allow: boolean }
       output: { env: EnvRecord }
     }
+    /** Records the workspace's `.venv` as a locked env and picks it for that workspace alone. */
+    'envs.useVenv': {
+      input: { workspaceId: string }
+      output: { env: EnvRecord }
+    }
+    /** The workspace follows its project's env again. */
+    'envs.clearForWorkspace': {
+      input: { workspaceId: string }
+      output: { ok: true }
+    }
     /** The env a project's notebooks run in; `envId: null` clears the choice. */
     'envs.chooseForProject': {
       input: { projectId: string; envId: string | null }
@@ -225,6 +265,19 @@ declare module 'orca' {
       input: { id: string }
       /** `terminalId` is null for a `copy` plan, which runs without a terminal. */
       output: { terminalId: string | null }
+    }
+    /**
+     * The plans run so far, with their results. Answers when one of them ends, or after about 90 s with it still
+     * `running`; at once when none is running. Settled runs stay listed until `plan.dismiss`.
+     */
+    'plan.wait': {
+      input: Record<string, never>
+      output: { runs: PlanRun[] }
+    }
+    /** Drops a run from `plan.wait`. For one that never reported (interrupted), this is how to give up on it. */
+    'plan.dismiss': {
+      input: { id: string }
+      output: { ok: true }
     }
     /** Forgets a stored plan. */
     'plan.cancel': {
@@ -263,6 +316,15 @@ declare module 'orca' {
     'runtime.reopen': {
       input: { port: number }
       output: { ok: true }
+    }
+    /**
+     * Starts an agent in the server's workspace, told how to reach the notebook with `marimo pair`: the prompt
+     * names the server's address and its token file, never the token. Rejects `pair_unavailable` when the env's
+     * marimo has no `pair execute` command.
+     */
+    'runtime.pair': {
+      input: { port: number; agent: PairAgent }
+      output: { terminalId: string }
     }
     /** Closes the terminal of a server this plugin started, and forgets it and its token file. */
     'runtime.stop': {

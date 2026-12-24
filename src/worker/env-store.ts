@@ -6,13 +6,15 @@ import type { JsonValue } from 'orca/worker'
 import { canModify } from '../core/envs'
 import { pluginError } from '../core/errors'
 import { defaultPaths, expandHome } from '../core/paths'
-import type { CommandPlan, EnvRecord } from '../protocol'
+import type { CommandPlan, EnvRecord, VenvSuggestion } from '../protocol'
 import type { Deps } from './deps'
 import { isEnvInUse } from './runtime-manager'
 import { freezeEnv } from './uv-env'
 
 const KEY = 'envs'
 const PROJECT_KEY = 'projectEnvs'
+/** Choices for one workspace (its own `.venv`), which win over the project's. */
+const WORKSPACE_KEY = 'workspaceEnvs'
 const snapshotKey = (envId: string) => `snapshot:${envId}`
 
 /**
@@ -114,21 +116,73 @@ export async function assertUnlockedStoredEnv(deps: Deps, envId: string): Promis
   return existing
 }
 
-export async function projectEnvId(deps: Deps, projectId: string | null | undefined): Promise<string | null> {
-  if (!projectId) return null
-  const map = await deps.orca.storage.get(PROJECT_KEY)
-  const id = map && typeof map === 'object' && !Array.isArray(map) ? map[projectId] : null
+async function choices(deps: Deps, key: string): Promise<Record<string, JsonValue>> {
+  const raw = await deps.orca.storage.get(key)
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
+}
+
+async function choiceOf(deps: Deps, key: string, of: string | null | undefined): Promise<string | null> {
+  if (!of) return null
+  const id = (await choices(deps, key))[of]
   return typeof id === 'string' ? id : null
 }
 
+async function choose(deps: Deps, key: string, of: string, envId: string | null): Promise<void> {
+  const map = await choices(deps, key)
+  if (envId === null) delete map[of]
+  else map[of] = envId
+  await deps.orca.storage.set(key, map)
+}
+
+export const projectEnvId = (deps: Deps, projectId: string | null | undefined) => choiceOf(deps, PROJECT_KEY, projectId)
+export const workspaceEnvId = (deps: Deps, workspaceId: string | null | undefined) => choiceOf(deps, WORKSPACE_KEY, workspaceId)
+
 /** Sets the project's env; `null` clears it. */
-export async function setProjectEnv(deps: Deps, projectId: string, envId: string | null): Promise<void> {
-  const raw = await deps.orca.storage.get(PROJECT_KEY)
-  const map: Record<string, JsonValue> =
-    raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw } : {}
-  if (envId === null) delete map[projectId]
-  else map[projectId] = envId
-  await deps.orca.storage.set(PROJECT_KEY, map)
+export const setProjectEnv = (deps: Deps, projectId: string, envId: string | null) => choose(deps, PROJECT_KEY, projectId, envId)
+/** Sets the env of one workspace, which wins over its project's; `null` clears it. */
+export const setWorkspaceEnv = (deps: Deps, workspaceId: string, envId: string | null) => choose(deps, WORKSPACE_KEY, workspaceId, envId)
+
+/** The env chosen for a workspace: its own choice, else its project's, else null (the default env). */
+export async function chosenEnvId(deps: Deps, ws: { id: string; projectId?: string | null } | null): Promise<string | null> {
+  return (await workspaceEnvId(deps, ws?.id)) ?? (await projectEnvId(deps, ws?.projectId))
+}
+
+/** Records the venv at `root` as a locked existing env; the stored record when it is already known. */
+export async function registerExisting(deps: Deps, root: string): Promise<EnvRecord> {
+  if (!(await deps.fs.exists(`${root}/bin/marimo`))) {
+    throw pluginError('env_missing', `No marimo found at ${root}/bin/marimo`)
+  }
+  const known = (await storedEnvs(deps)).find((e) => e.path === root)
+  if (known) return known
+  const env: EnvRecord = {
+    id: `existing:${deps.randomToken().slice(0, 8)}`,
+    name: nameOf(root),
+    path: root,
+    kind: 'existing',
+    allowChanges: false
+  }
+  await upsertEnv(deps, env)
+  return env
+}
+
+/** `/home/u/work/.venv` -> `work/.venv`; `/home/u/envs/data` -> `data`. */
+function nameOf(path: string): string {
+  const parts = path.split('/').filter(Boolean)
+  const last = parts[parts.length - 1] ?? path
+  const hidden = last.startsWith('.') || last === 'venv' || last === 'env'
+  return hidden && parts.length > 1 ? `${parts[parts.length - 2]}/${last}` : last
+}
+
+/**
+ * The `.venv` of a workspace, when it is not what its notebooks use already. Files are only looked for: nothing
+ * in the folder runs before the person picks it.
+ */
+export async function suggestVenv(deps: Deps, ws: { id: string; projectId?: string | null; path: string }): Promise<VenvSuggestion | null> {
+  const path = `${ws.path.replace(/\/+$/, '')}/.venv`
+  if (!(await deps.fs.exists(`${path}/bin/python`))) return null
+  const chosen = await chosenEnvId(deps, ws)
+  if (chosen !== null && (await findEnv(deps, chosen))?.path === path) return null
+  return { workspaceId: ws.id, path, hasMarimo: await deps.fs.exists(`${path}/bin/marimo`) }
 }
 
 // --- Undo snapshot lifecycle ---
@@ -253,18 +307,17 @@ async function deleteUndoFiles(deps: Deps, envId: string): Promise<void> {
 }
 
 /**
- * Everything the plugin keeps about an env: its record, every project's choice of it, its undo snapshot and
+ * Everything the plugin keeps about an env: its record, every project's and workspace's choice of it, its undo snapshot and
  * the undo files written from it (`<snapshotDir>/<envId>-<digits>.txt`: only that exact name, so another env
  * whose id starts the same way keeps its files). Never touches the env's folder. Without a stored record the
  * default env is listed as the virtual one again.
  */
 export async function forgetEnvState(deps: Deps, envId: string): Promise<void> {
   await deps.orca.storage.set(KEY, (await storedEnvs(deps)).filter((e) => e.id !== envId) as unknown as JsonValue)
-  const raw = await deps.orca.storage.get(PROJECT_KEY)
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    const map: Record<string, JsonValue> = {}
-    for (const [project, id] of Object.entries(raw)) if (id !== envId) map[project] = id
-    await deps.orca.storage.set(PROJECT_KEY, map)
+  for (const key of [PROJECT_KEY, WORKSPACE_KEY]) {
+    const all = Object.entries(await choices(deps, key))
+    const left = all.filter(([, id]) => id !== envId)
+    if (left.length < all.length) await deps.orca.storage.set(key, Object.fromEntries(left))
   }
   await forgetUndoState(deps, envId)
 }
@@ -387,15 +440,13 @@ export async function assertCreatable(deps: Deps, record: EnvRecord): Promise<{ 
 /**
  * Re-validates env invariants before a confirmed plan opens its terminal (removal safety, lock, create
  * safety, and upgrade undo snapshot), and returns `commit()` to apply the matching state changes once the
- * terminal has opened (store snapshot, upsert created record and drop its old undo point, or forget removed
- * env state).
+ * terminal has opened (store snapshot, or upsert created record and drop its old undo point). What must wait
+ * for the command's result is in `finishEnvPlan`.
  */
 export async function prepareEnvForPlan(deps: Deps, plan: CommandPlan): Promise<{ commit: () => Promise<void> }> {
-  let removing: string | null = null
   if (plan.kind === 'remove-env') {
     if (!plan.envId || !plan.record) throw pluginError('plan_unknown', 'This remove plan is incomplete. Make it again.')
     await assertRemovable(deps, plan.envId, plan.record.path)
-    removing = plan.envId
   }
   if (plan.envId !== undefined) await modifiableEnv(deps, plan.envId)
   if (plan.kind === 'env-create' && plan.record) await assertCreatable(deps, plan.record)
@@ -404,16 +455,32 @@ export async function prepareEnvForPlan(deps: Deps, plan: CommandPlan): Promise<
   return {
     commit: async () => {
       if (taken) await saveSnapshot(deps, taken.envId, taken.snapshot)
-      if (plan.kind === 'undo' && plan.envId !== undefined && plan.undoDrops !== undefined) {
-        await dropNewestSnapshot(deps, plan.envId, plan.undoDrops)
-      }
-      // No completion hook exists, so the env is recorded as the terminal starts.
+      // Recorded as the terminal starts: a create that fails half way leaves a folder only its record can
+      // retry or remove. `finishEnvPlan` drops the record when there is no folder.
       if (plan.kind === 'env-create' && plan.record) {
         await upsertEnv(deps, plan.record)
         // A new env: the old undo point is the previous env's freeze.
         await forgetUndoState(deps, plan.record.id)
       }
-      if (removing !== null) await forgetEnvState(deps, removing)
     }
   }
+}
+
+/**
+ * The state changes that wait for a plan's result. The folder decides for a removed or created env, whatever
+ * the command reported: a deleted env is forgotten, a folder that is still there keeps its record.
+ */
+export async function finishEnvPlan(
+  deps: Deps,
+  plan: Pick<CommandPlan, 'kind' | 'envId' | 'record' | 'undoDrops'>,
+  ok: boolean
+): Promise<void> {
+  if (plan.kind === 'undo' && ok && plan.envId !== undefined && plan.undoDrops !== undefined) {
+    await dropNewestSnapshot(deps, plan.envId, plan.undoDrops)
+  }
+  const { record } = plan
+  if (!record || (plan.kind !== 'remove-env' && plan.kind !== 'env-create')) return
+  if (await deps.fs.exists(record.path)) return
+  const stored = (await storedEnvs(deps)).find((e) => e.id === record.id)
+  if (stored?.path === record.path) await forgetEnvState(deps, record.id)
 }
