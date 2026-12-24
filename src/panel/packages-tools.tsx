@@ -5,9 +5,14 @@ import { LONG_REQUEST_MS } from '../protocol'
 import { isPlanPreparing } from './plan'
 import { createQuery } from './query'
 
+interface Preview {
+  changes: PackageChange[]
+  needsBuild?: true
+}
+
 /** What was typed in Add by name, and the last preview of it. */
 const addSpec = atom<string>('packages.spec', '', { persist: 'memory' })
-const previewQuery = createQuery<PackageChange[] | null>('packages.preview', null, {
+const previewQuery = createQuery<Preview | null>('packages.preview', null, {
   persist: 'memory',
   keepDataOnReload: false
 })
@@ -31,7 +36,7 @@ async function runPreview(envId: string, onStart: () => void): Promise<void> {
   onStart()
   await previewQuery.run(
     // Resolving against PyPI can be slow.
-    async () => (await plugin.request('packages.preview', { envId, spec }, { timeoutMs: LONG_REQUEST_MS })).changes,
+    () => plugin.request('packages.preview', { envId, spec }, { timeoutMs: LONG_REQUEST_MS }),
     { key: previewKey(envId, spec) }
   )
 }
@@ -53,10 +58,18 @@ function PreviewResult(props: { envId: string }) {
   if (p.loading) return <Spinner label={`Resolving ${spec}`} />
   if (p.error !== null) return <Callout tone="danger">{p.error}</Callout>
   if (p.data === null) return null
-  if (p.data.length === 0) return <Text muted>No changes: {spec} is already installed.</Text>
+  if (p.data.needsBuild) {
+    return (
+      <Callout tone="warning">
+        {spec} needs a package published only as source. A preview would run its build code, so there is none. Install shows the command first
+        and builds it only after Confirm: do that only if you trust the package.
+      </Callout>
+    )
+  }
+  if (p.data.changes.length === 0) return <Text muted>No changes: {spec} is already installed.</Text>
   return (
     <Stack gap="xs">
-      {p.data.map((c) => (
+      {p.data.changes.map((c) => (
         <Text key={`change-${c.name}`} size="xs">
           {changeLine(c)}
         </Text>
@@ -110,7 +123,7 @@ export function renderAddByNameSection(
   const spec = read(addSpec).trim()
   const current = previewQuery.read()
   const forSpec = previewQuery.readFor(previewKey(envId, spec))
-  const previewed = forSpec !== null && !forSpec.loading && forSpec.data !== null && forSpec.data.length > 0
+  const previewed = forSpec !== null && !forSpec.loading && forSpec.data !== null && (forSpec.data.needsBuild === true || forSpec.data.changes.length > 0)
   return (
     <Collapsible title="Add by name" description="Preview and install a PyPI package" defaultOpen={false}>
       <Stack gap="sm">

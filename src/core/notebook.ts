@@ -138,9 +138,15 @@ const SPECS = `${SPEC}(?:\\s*,\\s*${SPEC})*`
 const EXTRAS = '\\[\\s*(?:[A-Za-z0-9._-]+(?:\\s*,\\s*[A-Za-z0-9._-]+)*)?\\s*\\]'
 const REGISTRY = new RegExp(`^\\s*([A-Za-z0-9._-]+)\\s*(?:${EXTRAS})?\\s*(?:${SPECS}|\\(\\s*${SPECS}\\s*\\))?\\s*$`)
 
+/**
+ * Runs of whitespace as one space. The patterns here have `\s*` next to `\s*`: over a long run that backtracks for
+ * minutes, and the text comes from a file nobody has reviewed yet.
+ */
+const oneSpaced = (text: string): string => text.replace(/\s+/g, ' ')
+
 /** A requirement uv takes from the package index: a name, extras, version specifiers and a marker only. */
 function isRegistryRequirement(spec: string): boolean {
-  const found = REGISTRY.exec(spec.split(';')[0])
+  const found = REGISTRY.exec(oneSpaced(spec.split(';')[0]))
   // The name check also refuses `x.tar.gz`, which uv reads as a local file.
   return found !== null && isPypiRequirement(found[1])
 }
@@ -192,7 +198,7 @@ export function outsideIndexEntries(text: string): string[] {
       if (!value.ok) {
         flag(table, `${key} = ${value.raw}`)
       } else if (table === '' && key === 'dependencies') {
-        if (!STRING_ARRAY.test(value.raw)) flag(table, `${key} = ${value.raw}`)
+        if (!STRING_ARRAY.test(oneSpaced(value.raw))) flag(table, `${key} = ${value.raw}`)
         else for (const spec of value.strings) if (!isRegistryRequirement(spec)) flag(table, spec)
       } else if (
         !(table === '' && key === 'requires-python') &&
@@ -204,4 +210,15 @@ export function outsideIndexEntries(text: string): string[] {
     }
   }
   return entries
+}
+
+/** How much of one entry, and how many entries, a message shows. */
+const MAX_ENTRY_CHARS = 200
+const MAX_ENTRIES = 20
+
+/** `outsideIndexEntries` as the lines of a message: one `- entry` each, long ones and long lists cut short. */
+export function entryList(entries: string[]): string {
+  const shown = entries.slice(0, MAX_ENTRIES).map((e) => `- ${e.length > MAX_ENTRY_CHARS ? `${e.slice(0, MAX_ENTRY_CHARS)}...` : e}`)
+  if (entries.length > MAX_ENTRIES) shown.push(`- and ${entries.length - MAX_ENTRIES} more: read the notebook's header`)
+  return shown.join('\n')
 }

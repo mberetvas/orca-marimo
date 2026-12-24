@@ -89,13 +89,14 @@ test('listInstalled and listOutdated enforce --no-config and quietCwd, and rejec
 })
 
 test('previewInstall parses dry-run changes from stderr for both install and upgrade modes', async () => {
-  const installK = uvKey('install', '--no-config', '-p', ENV, '--dry-run', 'duckdb')
+  const installK = uvKey('install', '--no-config', '-p', ENV, '--dry-run', '--no-build', 'duckdb')
   const upgradeK = uvKey(
     'install',
     '--no-config',
     '-p',
     ENV,
     '--dry-run',
+    '--no-build',
     '--upgrade-package',
     'marimo',
     '--upgrade-package',

@@ -13,7 +13,7 @@ import {
   tabSelector,
   withToken
 } from '../core/launch'
-import { outsideIndexEntries, parseNotebookMeta } from '../core/notebook'
+import { entryList, outsideIndexEntries, parseNotebookMeta } from '../core/notebook'
 import { ownServerUrl, redirectHtml } from '../core/open-redirect'
 import { defaultPaths } from '../core/paths'
 import {
@@ -29,6 +29,7 @@ import { joinCommand, shellQuote } from '../core/shell'
 import type { OpenIn, RuntimeRow, StoredRuntime } from '../protocol'
 import type { Deps } from './deps'
 import { chosenEnvId, listEnvs } from './env-store'
+import { assertTypeable, openTerminal } from './terminal'
 import { quietCwd } from './uv-env'
 import { findWorkspace, workspaceForNotebook, type Workspace } from './workspaces'
 
@@ -426,7 +427,7 @@ async function openTab(
     // `>/dev/null`: the `--json` answer repeats the URL, token included; keep it out of the scrollback.
     const command = (sel: string) =>
       `${joinCommand(['orca', 'tab', 'create'])} ${urlFromTokenFile(url, tokenFile)} ${joinCommand(['--worktree', sel, '--json'])} >/dev/null`
-    await deps.orca.host.call('terminal.create', {
+    await openTerminal(deps, {
       workspaceId,
       title: 'marimo: open tab',
       command: retry ? `${command(selector)} || ${command('active')}` : command(selector)
@@ -585,7 +586,7 @@ async function beginLaunch(deps: Deps, path: string, prepared: PreparedLaunch): 
   const base = path.slice(path.lastIndexOf('/') + 1)
   let terminalId: string
   try {
-    ;({ terminalId } = await deps.orca.host.call('terminal.create', {
+    ;({ terminalId } = await openTerminal(deps, {
       workspaceId,
       title: `marimo: ${base}`,
       command: buildLaunchCommand({
@@ -711,21 +712,15 @@ export async function startNotebook(deps: Deps, path: string, prepared: Prepared
   return finishLaunch(deps, step.started, prepared)
 }
 
-/** How much of one inline-metadata entry, and how many, the review message shows. */
-const MAX_ENTRY_CHARS = 200
-const MAX_ENTRIES = 20
-
 /** Refuses a sandbox start of a notebook whose inline metadata takes packages from outside the default index. */
 async function reviewInlineDeps(deps: Deps, notebook: string): Promise<void> {
   // The whole file: a cut-off read could hide entries from the check that uv would still see.
   const entries = outsideIndexEntries(await deps.fs.readText(notebook))
   if (entries.length === 0) return
   const name = notebook.slice(notebook.lastIndexOf('/') + 1)
-  const shown = entries.slice(0, MAX_ENTRIES).map((e) => `- ${e.length > MAX_ENTRY_CHARS ? `${e.slice(0, MAX_ENTRY_CHARS)}...` : e}`)
-  if (entries.length > MAX_ENTRIES) shown.push(`- and ${entries.length - MAX_ENTRIES} more: read the notebook's header`)
   throw pluginError(
     'inline_deps_review',
-    `${name} was not opened: its inline script metadata has entries that can fetch and run code from outside the default package index.\n${shown.join('\n')}\nOnly if you trust this file, confirm it in the Marimo panel.`
+    `${name} was not opened: its inline script metadata has entries that can fetch and run code from outside the default package index.\n${entryList(entries)}\nOnly if you trust this file, confirm it in the Marimo panel.`
   )
 }
 
@@ -744,6 +739,7 @@ export async function openNotebook(
   if (!path.startsWith('/')) {
     throw pluginError('invalid_path', 'The notebook path must be absolute and cannot start with -')
   }
+  assertTypeable(path)
   const resolved = await resolveNotebookEnv(deps, path, workspaceId)
   const step = await locked(deps, 'launch', async () => {
     const running = pendingFor(deps).get(path)

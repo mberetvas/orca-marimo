@@ -763,3 +763,45 @@ test('a failed open is not remembered as the last notebook', async () => {
   assert.equal(host.data().storage.lastNotebook, undefined)
   await worker.deactivate()
 })
+
+// A terminal acts on these as keys, quotes or not: Ctrl-U clears the line, and what follows is a new command.
+test('a notebook path with a control character is invalid_path: no terminal, no token, no record', async () => {
+  const path = '/w/a\u0015touch PWNED\n.py'
+  const { host, worker, deps } = await mount({ files: { [path]: NB } })
+  await assert.rejects(worker.request('notebook.open', { path, workspaceId: 'w1' }), code('invalid_path'))
+  assert.deepEqual(host.callsOf('terminal.create'), [])
+  assert.equal(await deps.fs.exists(TOKEN_FILE), false)
+  assert.equal(runtimes(host), undefined)
+  await worker.deactivate()
+})
+
+test('an env path with a control character never reaches a terminal, and leaves no token file', async () => {
+  const bad: EnvRecord = { id: 'existing:x', name: 'x', path: '/p\u0003/.venv', kind: 'existing', allowChanges: false }
+  const { host, worker, deps } = await mount({
+    storage: { envs: [bad], projectEnvs: { p1: 'existing:x' } },
+    files: { [`${bad.path}/bin/marimo`]: '' }
+  })
+  await assert.rejects(worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' }), code('invalid_path'))
+  assert.deepEqual(host.callsOf('terminal.create'), [])
+  assert.equal(await deps.fs.exists(TOKEN_FILE), false)
+  await worker.deactivate()
+})
+
+test('without an orca binary a workspace path with a control character opens no tab terminal', async () => {
+  const { host, worker } = await mount({
+    workspaces: [ws({ path: '/w\u0015x' })],
+    files: { '/w\u0015x/.keep': '' },
+    overrides: { orcaBin: async () => null }
+  })
+  await assert.rejects(worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' }), code('invalid_path'))
+  assert.equal(host.callsOf('terminal.create').length, 1, 'only marimo itself was started')
+  await worker.deactivate()
+})
+
+test('a sandbox start ignores uv config files, so a workspace uv.toml cannot choose the package index', async () => {
+  const { host, worker } = await mount({ files: { '/w/a.py': INLINE } })
+  await worker.request('notebook.open', { path: '/w/a.py', workspaceId: 'w1' })
+  const [call] = host.callsOf('terminal.create') as { command: string }[]
+  assert.ok(call.command.startsWith(`'/usr/bin/env' 'UV_NO_CONFIG=1' '${DEFAULT_MARIMO}' 'edit'`), call.command)
+  await worker.deactivate()
+})

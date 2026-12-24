@@ -164,6 +164,7 @@ export type PluginErrorCode =
   | 'plan_unknown'
   | 'scan_failed'
   | 'pip_failed'
+  | 'needs_build'
   | 'no_snapshot'
   | 'orca_missing'
   | 'unsupported_platform'
@@ -362,7 +363,8 @@ declare module 'orca' {
     /** What installing `spec` (a name, or a name with extras or a version specifier) would change: `uv pip install --dry-run`. Read-only: allowed on a locked env. */
     'packages.preview': {
       input: { envId: string; spec: string }
-      output: { changes: PackageChange[] }
+      /** `needsBuild`: it needs a package published only as source, whose build code a preview must not run. */
+      output: { changes: PackageChange[]; needsBuild?: true }
     }
     /** The plan `uv pip install -p <env> -r <file>`; `file` must be an absolute path. Rejects `env_locked` when the env is locked. */
     'packages.planFromFile': {
@@ -400,7 +402,8 @@ declare module 'orca' {
      * The plan `uv pip install -p <env> --upgrade-package <n> ... <n> ...`: one command for all names,
      * with a dry-run's every change as a warning, `Breaks <dependent> (needs ...)` for each installed
      * package the new versions would break, and a closing `uv pip check`. Names are PyPI requirements.
-     * Rejects `env_locked`.
+     * Dry run and command use `--no-build`, so a release published only as source is left out, or rejects
+     * `needs_build` when nothing else fits. Rejects `env_locked`.
      */
     'updates.planUpgrade': {
       input: { envId: string; names: string[] }

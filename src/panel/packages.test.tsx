@@ -932,3 +932,22 @@ test('a failed command found when the panel opens is shown as failed', async () 
   })
   assert.ok(panel!.findAll({ type: 'Callout' }).some((c) => c.props.tone === 'danger' && c.text.includes('step 1 of 1 failed')))
 })
+
+test('Packages tab: a package published only as source says why it has no preview, and Install stays possible', async () => {
+  const planned: unknown[] = []
+  await openEnvSections({
+    'packages.preview': () => ({ changes: [], needsBuild: true }),
+    'packages.planInstall': (input: unknown) => {
+      planned.push(input)
+      return INSTALL_PLAN
+    }
+  })
+  await panel!.toggle({ type: 'Collapsible', label: 'Add by name' })
+  await panel!.type({ label: 'Package name' }, 'only')
+  await panel!.press({ testId: 'add-preview' })
+  assert.ok(panel!.findAll({ type: 'Callout' }).some((c) => c.props.tone === 'warning' && c.text.includes('only as source')))
+  assert.equal(panel!.find({ type: 'Text', text: /No changes/ }), null)
+  assert.equal(isDisabled('add-install'), false)
+  await panel!.press({ testId: 'add-install' })
+  assert.deepEqual(planned, [{ envId: 'existing:cd', packages: ['only'] }])
+})

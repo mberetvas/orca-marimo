@@ -1,7 +1,8 @@
 // The Packages tab's requests: which imports a notebook is missing, and the plans that install them.
 import type { OrcaWorkerApi } from 'orca/worker'
 import { normalizePackageName } from '../core/envs'
-import { inlineDependencies } from '../core/notebook'
+import { pluginError } from '../core/errors'
+import { entryList, inlineDependencies, outsideIndexEntries } from '../core/notebook'
 import { joinCommand } from '../core/shell'
 import type { CommandPlan } from '../protocol'
 import type { Deps } from '../worker/deps'
@@ -47,10 +48,23 @@ export function registerPackageHandlers(orca: OrcaWorkerApi, deps: Deps): void {
   orca.panels.handle('packages.planInlineDep', async ({ notebook, packages }) => {
     assertAbsolutePath(notebook, 'notebook path')
     const names = cleanRequirements(packages)
+    // The whole file: uv resolves what the notebook already asks for too, and builds what is only source.
+    const text = await deps.fs.readText(notebook).catch(() => {
+      throw pluginError('invalid_path', `${notebook} cannot be read`)
+    })
+    const outside = outsideIndexEntries(text)
     return savePlan(deps, {
       title: `Add ${names.join(', ')} to the notebook's inline dependencies`,
       commands: [joinCommand(['uv', 'add', '--no-config', '--script', notebook, ...names])],
-      warnings: ['This edits the notebook file.', 'Downloads the packages from PyPI'],
+      warnings: [
+        'This edits the notebook file.',
+        'Downloads the packages from PyPI',
+        ...(outside.length === 0
+          ? []
+          : [
+              `The notebook already has entries that can fetch and run code from outside the default package index, and this command uses them:\n${entryList(outside)}\nConfirm only if you trust this file.`
+            ])
+      ],
       kind: 'inline-dep'
     } satisfies Omit<CommandPlan, 'id'>)
   })
@@ -64,7 +78,12 @@ export function registerPackageHandlers(orca: OrcaWorkerApi, deps: Deps): void {
     // Read-only: the lock does not apply, only a name uv could read as a flag does not pass.
     const env = await readableEnv(deps, envId)
     const [name] = cleanRequirements([spec])
-    return { changes: await previewInstall(deps, env.path, [name]) }
+    try {
+      return { changes: await previewInstall(deps, env.path, [name]) }
+    } catch (e) {
+      if ((e as { code?: string } | null)?.code !== 'needs_build') throw e
+      return { changes: [], needsBuild: true as const }
+    }
   })
 
   orca.panels.handle('packages.planFromFile', async ({ envId, file }) => {
@@ -73,7 +92,7 @@ export function registerPackageHandlers(orca: OrcaWorkerApi, deps: Deps): void {
     return savePlan(deps, {
       title: `Install packages from ${file.slice(file.lastIndexOf('/') + 1)} into ${env.name}`,
       commands: [joinCommand(['uv', 'pip', 'install', '--no-config', '-p', env.path, '-r', file])],
-      warnings: ['Downloads the packages from PyPI', 'A notebook that is already open may need a restart to see them'],
+      warnings: ['Installs whatever the file lists. It can name URLs, folders or another package index, and building those runs their code: check it first.', 'A notebook that is already open may need a restart to see them'],
       envId: env.id,
       kind: 'install'
     } satisfies Omit<CommandPlan, 'id'>)

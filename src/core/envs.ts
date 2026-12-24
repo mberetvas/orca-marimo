@@ -1,6 +1,6 @@
 import type { EnvRecord } from '../protocol'
 import { pluginError } from './errors'
-import { joinCommand } from './shell'
+import { hasControlChar, joinCommand } from './shell'
 
 /** Envs the plugin created are always editable; any other env is locked until "Allow changes". */
 export function canModify(env: EnvRecord): boolean {
@@ -12,12 +12,9 @@ export function validEnvName(name: string): boolean {
   return /^[a-z0-9][a-z0-9_-]*$/.test(name)
 }
 
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f]/
-
 /** A package argument `uv` could read as a flag, or that carries a control character. */
 export function unsafePackage(name: string): boolean {
-  return name.startsWith('-') || CONTROL.test(name)
+  return name.startsWith('-') || hasControlChar(name)
 }
 
 /** A package name or requirement typed by the user: not empty, not unsafe, no whitespace. */

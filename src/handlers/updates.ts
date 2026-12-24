@@ -18,6 +18,7 @@ import {
   cleanRequirements,
   constraintWarnings,
   listOutdated,
+  PIN_HINT,
   pipCheckCommand,
   previewInstall
 } from '../worker/uv-env'
@@ -66,7 +67,7 @@ export function registerUpdateHandlers(orca: OrcaWorkerApi, deps: Deps): void {
     // Every command is previewed in full: the dry-run lists every change, dependencies included.
     const changes = await previewInstall(deps, env.path, packages, { upgrade: true })
     if (changes.length === 0) {
-      throw pluginError('pip_failed', `Nothing to update: ${packages.join(', ')} already up to date.`)
+      throw pluginError('pip_failed', `Nothing to update: ${packages.join(', ')} already up to date, not counting releases published only as source. ${PIN_HINT}`)
     }
     // Installed packages the new versions would break: `uv pip install` does not look at them. A
     // dependent this plan changes or removes is not one: uv resolved it together with the rest.
@@ -86,7 +87,11 @@ export function registerUpdateHandlers(orca: OrcaWorkerApi, deps: Deps): void {
     const upgrade = [...packages.flatMap((n) => ['--upgrade-package', n]), ...packages]
     return savePlan(deps, {
       title: packages.length === 1 ? `Update ${packages[0]} in ${env.name}` : `Update ${packages.length} packages in ${env.name}`,
-      commands: [joinCommand(['uv', 'pip', 'install', '--no-config', '-p', env.path, ...upgrade]), pipCheckCommand(env.path)],
+      // `--no-build` like the dry run: without it uv could pick a source-only release the preview did not show.
+      commands: [
+        joinCommand(['uv', 'pip', 'install', '--no-config', '-p', env.path, '--no-build', ...upgrade]),
+        pipCheckCommand(env.path)
+      ],
       warnings,
       envId: env.id,
       kind: 'upgrade'

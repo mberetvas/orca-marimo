@@ -1,6 +1,6 @@
 // "Pair with agent": starts an agent beside a running notebook, told how to reach it with `marimo pair`.
 import { pluginError } from '../core/errors'
-import { joinCommand, shellQuote } from '../core/shell'
+import { hasControlChar, joinCommand, shellQuote } from '../core/shell'
 import type { PairAgent, StoredRuntime } from '../protocol'
 import type { Deps } from './deps'
 import { findEnv } from './env-store'
@@ -29,13 +29,12 @@ export function pairPrompt(marimo: string, own: Pick<StoredRuntime, 'notebook' |
 export async function pairWithAgent(deps: Deps, port: number, agent: PairAgent): Promise<{ terminalId: string }> {
   if (!PAIR_AGENTS.includes(agent)) throw pluginError('pair_unavailable', 'Choose one of the listed agents.')
   const own = await liveRuntime(deps, port)
-  // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(own.notebook)) {
-    throw pluginError('pair_unavailable', 'The notebook path has control characters, so it cannot be put in a prompt.')
-  }
   const env = await findEnv(deps, own.envId ?? 'default')
   if (!env) throw pluginError('env_missing', 'The env this server was started with is no longer listed.')
   const marimo = `${env.path}/bin/marimo`
+  if (hasControlChar(own.notebook) || hasControlChar(marimo)) {
+    throw pluginError('pair_unavailable', 'The notebook or env path has control characters, so it cannot be put in a prompt.')
+  }
   if ((await deps.run.run(marimo, ['pair', 'execute', '--help'])).code !== 0) {
     throw pluginError('pair_unavailable', `The marimo in env "${env.name}" has no "pair execute" command. Update marimo in the Packages tab, then restart the notebook.`)
   }
